@@ -1,0 +1,234 @@
+/*
+  table: a value for each of many networks, and the one for an address: that of
+  the smallest network it's in.
+*/
+
+import addresses.{address, numbers}
+import networks.{covering, index, network}
+
+// A network and what it stands for.
+type Entry[T] {
+  network: network.Network
+  value: T
+}
+
+// What a table knows about one version.
+private type Side {
+  // As networks/index.bx has them.
+  entries: List[Int]
+  tree: List[Int]
+  parents: List[Int]
+}
+
+/*
+  Made by `ip.table`. It never changes: `with` and `except` make a new one, which
+  takes as long as making it from the start. A process that gets one gets a copy
+  of its own, so a large one belongs in a process that answers the others.
+*/
+type Table[T] {
+  private v4: Side
+  private v6: Side
+  private values: List[T]
+
+  // How many networks it has.
+  fn len(self) -> Int {
+    self.values.len()
+  }
+
+  // ================================================================ an address
+
+  // The value of the smallest network that has the address; `none` when no
+  // network does. An IPv4 address counts also when it's written as IPv6.
+  fn get(self, a: address.Address) -> T? {
+    let i = self.search(a)
+    if i < 0 {
+      return none
+    }
+    self.values[i]
+  }
+
+  fn has(self, a: address.Address) -> Bool {
+    self.search(a) >= 0
+  }
+
+  // The network too.
+  fn find(self, a: address.Address) -> Entry[T]? {
+    let i = self.search(a)
+    if i < 0 {
+      return none
+    }
+    self.entry(i)
+  }
+
+  // Every network that has the address, from the smallest to the largest.
+  fn all(self, a: address.Address) -> List[Entry[T]] {
+    var out: List[Entry[T]] = []
+    var i = self.search(a)
+    while i >= 0 {
+      out.push(self.entry(i))
+      i = self.above(i)
+    }
+    out
+  }
+
+  // ================================================================ a network
+
+  // The value of this very network; `none` when it isn't in the table.
+  fn exact(self, n: network.Network) -> T? {
+    let i = self.place(n)
+    if i < self.end(n) and self.entry(i).network == n {
+      return self.values[i]
+    }
+    none
+  }
+
+  // The smallest one that covers the whole network; itself if it's there.
+  fn covering(self, n: network.Network) -> Entry[T]? {
+    var i = self.search(n.first())
+    while i >= 0 {
+      let e = self.entry(i)
+      if e.network.covers(n) {
+        return e
+      }
+      i = self.above(i)
+    }
+    none
+  }
+
+  // Those that are in this network, itself included, in order.
+  fn within(self, n: network.Network) -> List[Entry[T]] {
+    var out: List[Entry[T]] = []
+    for i in self.place(n)..self.end(n) {
+      let e = self.entry(i)
+      if not n.covers(e.network) {
+        break
+      }
+      out.push(e)
+    }
+    out
+  }
+
+  // ================================================================ all of it
+
+  // In order: IPv4 first, then by the address, a larger network before those
+  // in it.
+  fn entries(self) -> List[Entry[T]] {
+    var out: List[Entry[T]] = []
+    for i in 0..self.values.len() {
+      out.push(self.entry(i))
+    }
+    out
+  }
+
+  // With more of them. One that is there already gets the new value.
+  fn with(self, more: List[Entry[T]]) -> Table[T] {
+    var all = self.entries()
+    for e in more {
+      all.push(e)
+    }
+    of(all)
+  }
+
+  // Without these networks; those in them stay.
+  fn except(self, networks: List[network.Network]) -> Table[T] {
+    var gone: Map[Int, Bool] = {}
+    for n in networks {
+      let i = self.place(n)
+      if i < self.end(n) and self.entry(i).network == n {
+        gone[i] = true
+      }
+    }
+    var left: List[Entry[T]] = []
+    for i in 0..self.values.len() {
+      if not gone.has(i) {
+        left.push(self.entry(i))
+      }
+    }
+    of(left)
+  }
+
+  // ================================================================ inner steps
+
+  private fn split_at(self) -> Int {
+    self.v4.entries.len() / 4
+  }
+
+  // The number of the smallest one that has the address, IPv4 first; -1 for none.
+  private fn search(self, a: address.Address) -> Int {
+    let high = address.high_of(a)
+    let low = address.low_of(a)
+    if high == 0 and (a.is_v4() or low >> 32 == 0xFFFF) {
+      let found = index.find(self.v4.tree, self.split_at(), low << 32, 0)
+      if found >= 0 or a.is_v4() {
+        return found
+      }
+    }
+    let found = index.find(self.v6.tree, self.v6.entries.len() / 4, high, low)
+    found < 0 ? -1 : found + self.split_at()
+  }
+
+  private fn above(self, i: Int) -> Int {
+    let split = self.split_at()
+    if i < split {
+      return self.v4.parents[i]
+    }
+    let parent = self.v6.parents[i - split]
+    parent < 0 ? -1 : parent + split
+  }
+
+  private fn entry(self, i: Int) -> Entry[T] {
+    let split = self.split_at()
+    let e = i < split ? self.v4.entries : self.v6.entries
+    let at = 4 * (i < split ? i : i - split)
+    let n = i < split ? network.cut(0, e[at] >> 32 & numbers.V4_LAST, e[at + 2] + 96, true) : network.cut(e[at], e[at + 1], e[at + 2], false)
+    Entry(n, self.values[i])
+  }
+
+  // How many come before this network.
+  private fn place(self, n: network.Network) -> Int {
+    let first = n.first()
+    let high = address.high_of(first)
+    let low = address.low_of(first)
+    n.is_v4() ? index.place(self.v4.entries, low << 32, 0, n.bits()) : self.split_at() + index.place(self.v6.entries, high, low, n.bits())
+  }
+
+  // Where those of its version end.
+  private fn end(self, n: network.Network) -> Int {
+    n.is_v4() ? self.split_at() : self.values.len()
+  }
+}
+
+// Of the same network twice, the last one counts.
+fn of[T](entries: List[Entry[T]]) -> Table[T] {
+  var v4: List[Int] = []
+  var v6: List[Int] = []
+  for i in 0..entries.len() {
+    let n = entries[i].network
+    let first = n.first()
+    let low = address.low_of(first)
+    if n.is_v4() {
+      v4.push(low << 32)
+      v4.push(0)
+      v4.push(n.bits())
+      v4.push(i)
+    } else {
+      v6.push(address.high_of(first))
+      v6.push(low)
+      v6.push(n.bits())
+      v6.push(i)
+    }
+  }
+  let a = index.once(covering.sorted(v4, true))
+  let b = index.once(covering.sorted(v6, true))
+  var values: List[T] = []
+  for items in [a, b] {
+    for i in 0..items.len() / 4 {
+      values.push(entries[items[4 * i + 3]].value)
+    }
+  }
+  Table(side(a), side(b), values)
+}
+
+private fn side(entries: List[Int]) -> Side {
+  Side(entries, index.build(entries), index.parents(entries))
+}

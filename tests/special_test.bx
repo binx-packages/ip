@@ -1,0 +1,192 @@
+/*
+  special_test: what addresses are for, beside IANA's own registries.
+*/
+
+import fs
+import helping.{random, random_address}
+import ip
+
+private fn a(text: String) -> ip.Address {
+  ip.address(text) catch e { panic(e.message) }
+}
+
+// A line of CSV, whose cells may stand between quotes.
+private fn cells(line: String) -> List[String] {
+  var out: List[String] = []
+  let parts = line.split("\"")
+  var cell = ""
+  for i in 0..parts.len() {
+    if i % 2 == 1 {
+      cell += parts[i]
+      continue
+    }
+    let more = parts[i].split(",")
+    for k in 0..more.len() {
+      if k > 0 {
+        out.push(cell)
+        cell = ""
+      }
+      cell += more[k]
+    }
+  }
+  out.push(cell)
+  out
+}
+
+// "192.0.0.0/24 [2]" is the network 192.0.0.0/24.
+private fn without_note(text: String) -> String {
+  text.split(" [")[0].trim()
+}
+
+fn test_every_row_of_the_registries() -> ! {
+  var count = 0
+  for name in ["iana-ipv4.csv", "iana-ipv6.csv"] {
+    var first = true
+    for line in fs.lines("tests/data/{name}") {
+      if first {
+        first = false
+        continue
+      }
+      let row = cells(line)
+      for block in row[0].split(",") {
+        let n = ip.network(without_note(block))
+        var found = false
+        for s in ip.special_networks() {
+          if s.network == n {
+            found = true
+            count++
+            assert_eq("{block} {s.source}", "{block} {without_note(row[5]) == "True"}")
+            assert_eq("{block} {s.destination}", "{block} {without_note(row[6]) == "True"}")
+            assert_eq("{block} {s.forwardable}", "{block} {without_note(row[7]) == "True"}")
+            assert_eq("{block} {s.global}", "{block} {without_note(row[8]) == "True"}")
+            assert_eq(s.kind == ip.Public, s.global and n.text() != "64:ff9b::/96")
+          }
+        }
+        assert(found, block)
+      }
+    }
+  }
+  assert_eq(count, 51)
+}
+
+fn test_kinds() {
+  let kinds = {
+    "8.8.8.8": "public",
+    "2606:4700:4700::1111": "public",
+    "10.1.2.3": "private",
+    "172.31.255.255": "private",
+    "172.32.0.0": "public",
+    "192.168.0.1": "private",
+    "fd00:ec2::254": "private",
+    "fec0::1": "private",
+    "127.8.8.8": "loopback",
+    "::1": "loopback",
+    "169.254.169.254": "link-local",
+    "fe80::1%eth0": "link-local",
+    "100.100.100.200": "carrier-nat",
+    "224.0.0.251": "multicast",
+    "ff02::fb": "multicast",
+    "255.255.255.255": "broadcast",
+    "0.0.0.0": "unspecified",
+    "::": "unspecified",
+    "0.1.2.3": "this-network",
+    "203.0.113.9": "documentation",
+    "2001:db8::1": "documentation",
+    "3fff::1": "documentation",
+    "198.19.0.1": "benchmarking",
+    "192.0.0.1": "protocol",
+    "192.0.0.9": "public",
+    "64:ff9b::8.8.8.8": "translation",
+    "2002:7f00:1::": "tunnel",
+    "2001::1": "tunnel",
+    "100::1": "discard",
+    "5f00::1": "segment-routing",
+    "250.1.1.1": "reserved",
+    "4000::1": "reserved",
+    "::ffff:10.0.0.1": "private",
+    "::ffff:8.8.8.8": "public",
+    "::127.0.0.1": "reserved"
+  }
+  for text in kinds.keys() {
+    assert_eq("{text} {a(text).kind()}", "{text} {kinds[text] ?? ""}")
+    let global = a(text).kind() == ip.Public or text == "64:ff9b::8.8.8.8"
+    assert_eq("{text} {a(text).is_public()}", "{text} {global}")
+  }
+}
+
+fn test_questions_by_name() {
+  assert(a("10.0.0.1").is_private() and not a("11.0.0.1").is_private())
+  assert(a("::ffff:127.0.0.1").is_loopback())
+  assert(a("169.254.1.1").is_link_local())
+  assert(a("ff05::2").is_multicast())
+  assert(a("::").is_unspecified())
+  assert(a("192.0.2.1").is_documentation())
+}
+
+// The ways around a check of the text alone.
+fn test_an_address_in_another_is_what_it_is() {
+  assert(not a("::ffff:169.254.169.254").is_public())
+  assert(not a("64:ff9b::169.254.169.254").is_public())
+  assert(not a("64:ff9b::a00:1").is_public())
+  assert(a("64:ff9b::808:808").is_public())
+  assert(not a("64:ff9b:1::808:808").is_public())
+  assert(not a("2606:4700::1%eth0").is_public())
+}
+
+fn test_the_set_says_the_same() {
+  let public = ip.public_addresses()
+  for s in ip.special_networks() {
+    for x in [s.network.first(), s.network.last()] {
+      for y in [x, x.next() ?? x, x.previous() ?? x] {
+        assert_eq("{y.text()} {public.contains(y)}", "{y.text()} {y.is_public()}")
+      }
+    }
+  }
+  for _ in 0..3000 {
+    let x = random_address()
+    assert_eq("{x.text()} {public.contains(x)}", "{x.text()} {x.is_public()}")
+    let inside = a("64:ff9b::").plus(random(1 << 32)) ?? x
+    assert_eq("{inside.text()} {public.contains(inside)}", "{inside.text()} {inside.is_public()}")
+  }
+}
+
+fn test_what_iana_says_about_one() {
+  match a("100.64.0.1").special() {
+    some(s) -> {
+      assert_eq(s.network.text(), "100.64.0.0/10")
+      assert_eq(s.name, "Shared Address Space")
+      assert_eq(s.rfc, "RFC 6598")
+      assert(s.source and s.destination and s.forwardable and not s.global)
+    }
+    none -> assert(false)
+  }
+  for text in ["8.8.8.8", "2606:4700::1", "4000::"] {
+    match a(text).special() {
+      some(s) -> assert_eq(s.network.text(), "::/0")
+      none -> assert(a(text).is_public())
+    }
+  }
+}
+
+fn test_how_far_a_multicast_address_goes() {
+  let scopes = {
+    "ff01::1": "interface-local",
+    "ff02::1": "link-local",
+    "ff13::1": "realm-local",
+    "ff04::1": "admin-local",
+    "ff05::1": "site-local",
+    "ff08::1": "organization-local",
+    "ff0e::1": "global",
+    "224.0.0.1": "link-local",
+    "224.0.1.1": "",
+    "ff00::1": "",
+    "fe02::1": ""
+  }
+  for text in scopes.keys() {
+    let said = match a(text).multicast_scope() {
+      some(s) -> s.text()
+      none -> ""
+    }
+    assert_eq("{text} {said}", "{text} {scopes[text] ?? ""}")
+  }
+}

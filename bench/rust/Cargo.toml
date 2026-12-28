@@ -1,0 +1,13 @@
+[package]
+name = "speed"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+ipnet = "2"
+iprange = "0.6"
+prefix-trie = "0.10"
+
+[profile.release]
+lto = true
+codegen-units = 1

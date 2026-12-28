@@ -1,0 +1,56 @@
+/*
+  kind: what an address is for.
+*/
+
+// Its text is for people and for settings: "carrier-nat".
+enum Kind {
+  // An address of the internet.
+  Public = "public"
+  // 10/8, 172.16/12, 192.168/16, fc00::/7: networks of a home or a company.
+  Private = "private"
+  // This computer: 127/8 and ::1.
+  Loopback = "loopback"
+  // This cable or Wi-Fi: 169.254/16 and fe80::/10. The clouds keep a program's
+  // keys at 169.254.169.254.
+  LinkLocal = "link-local"
+  // 100.64/10: between an internet provider and its clients.
+  CarrierNat = "carrier-nat"
+  // Many computers at once: 224/4 and ff00::/8.
+  Multicast = "multicast"
+  // Everybody on this network: 255.255.255.255.
+  Broadcast = "broadcast"
+  // No address yet: 0.0.0.0 and ::. To many systems it's also this computer.
+  Unspecified = "unspecified"
+  // 0/8.
+  ThisNetwork = "this-network"
+  // For examples, as in this package: 192.0.2/24, 2001:db8::/32.
+  Documentation = "documentation"
+  // For measuring network equipment: 198.18/15.
+  Benchmarking = "benchmarking"
+  // For protocols of the internet itself: 192.0.0/24, 2001::/23.
+  Protocol = "protocol"
+  // An IPv4 address inside an IPv6 one, for a translator: 64:ff9b::/96.
+  Translation = "translation"
+  // IPv6 through IPv4, or the other way around: 6to4 and Teredo.
+  Tunnel = "tunnel"
+  // An IPv4 address written as IPv6. Only of a network: an address that is
+  // mapped has the kind of the IPv4 one.
+  Mapped = "mapped"
+  // Nobody gets it: 100::/64.
+  Discard = "discard"
+  // SRv6: 5f00::/16.
+  SegmentRouting = "segment-routing"
+  // Not given out: 240/4, and most of IPv6.
+  Reserved = "reserved"
+}
+
+// What table.bx says about each network.
+type Row {
+  kind: Kind
+  name: String
+  rfc: String
+  source: Bool
+  destination: Bool
+  forwardable: Bool
+  global: Bool
+}

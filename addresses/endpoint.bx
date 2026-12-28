@@ -1,0 +1,70 @@
+/*
+  endpoint: an address with a port, as 192.0.2.1:443 and [2001:db8::1]:443.
+*/
+
+import addresses.{address, writing}
+import networks.{network}
+
+// Made by `ip.endpoint` and `ip.endpoint_of`.
+type Endpoint {
+  private its_address: address.Address
+  private its_port: Int
+
+  // "192.0.2.1:443", "[2001:db8::1]:443"
+  fn text(self) -> String {
+    let a = self.its_address.text()
+    self.its_address.is_v4() ? "{a}:{self.its_port}" : "[{a}]:{self.its_port}"
+  }
+
+  fn address(self) -> address.Address {
+    self.its_address
+  }
+
+  // 0 to 65535.
+  fn port(self) -> Int {
+    self.its_port
+  }
+
+  // By the address, then by the port.
+  fn compare(self, other: Endpoint) -> Int {
+    let first = self.its_address.compare(other.its_address)
+    first == 0 ? self.its_port - other.its_port : first
+  }
+
+  fn is_before(self, other: Endpoint) -> Bool {
+    self.compare(other) < 0
+  }
+}
+
+fn of(a: address.Address, port: Int) -> Endpoint! {
+  if port < 0 or port > 65535 {
+    return Invalid("ip: {port} isn't a port: they go from 0 to 65535")
+  }
+  Endpoint(a, port)
+}
+
+fn read(text: String) -> Endpoint! {
+  // The port follows the last colon.
+  var colon = text.len() - 1
+  while colon >= 0 and text.byte(colon) != 58 {
+    colon -= 1
+  }
+  if colon < 0 {
+    return Invalid("ip: \"{writing.shown(text)}\" has no port, like 192.0.2.1:443")
+  }
+  let port = network.small_number(text, colon + 1, 5)
+  if port < 0 or port > 65535 {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't an address with a port: what follows the last \":\" isn't a port")
+  }
+
+  let host = text.slice(0, colon)
+  if host.starts_with("[") and host.ends_with("]") {
+    let a = address.read(host.slice(1, host.len() - 1))
+    if a.is_v6() {
+      return Endpoint(a, port)
+    }
+  } else if not host.contains(":") {
+    return Endpoint(address.read(host)?, port)
+  }
+  Invalid("ip: \"{writing.shown(text)}\" isn't an address with a port: brackets go around IPv6, and only there")
+}

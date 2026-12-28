@@ -1,0 +1,134 @@
+/*
+  writing: addresses as text. IPv6 as RFC 5952 says: small letters, no zeros in
+  front, and "::" for the longest run of groups that are 0.
+*/
+
+// The numbers of an IPv4 address: joining four texts is quicker than writing digits.
+let NUMBERS = [
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
+  "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33",
+  "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+  "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65",
+  "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81",
+  "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97",
+  "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111",
+  "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125",
+  "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139",
+  "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153",
+  "154", "155", "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166", "167",
+  "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181",
+  "182", "183", "184", "185", "186", "187", "188", "189", "190", "191", "192", "193", "194", "195",
+  "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209",
+  "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223",
+  "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237",
+  "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251",
+  "252", "253", "254", "255"
+]
+
+@inline
+private fn digit(n: Int) -> Int {
+  n < 10 ? n + 48 : n + 87
+}
+
+@inline
+private fn group_at(high: Int, low: Int, i: Int) -> Int {
+  i < 4 ? high >> (48 - 16 * i) & 0xFFFF : low >> (112 - 16 * i) & 0xFFFF
+}
+
+fn v4(value: Int) -> String {
+  "{NUMBERS[value >> 24 & 255]}.{NUMBERS[value >> 16 & 255]}.{NUMBERS[value >> 8 & 255]}.{NUMBERS[value & 255]}"
+}
+
+fn v6(high: Int, low: Int) -> String {
+  // ::ffff:192.0.2.1 keeps its IPv4 form.
+  if high == 0 and low >> 32 == 0xFFFF {
+    return "::ffff:{v4(low)}"
+  }
+  short(high, low).to_bytes().to_string() ?? ""
+}
+
+fn v6_long(high: Int, low: Int) -> String {
+  long(high, low).to_bytes().to_string() ?? ""
+}
+
+private fn short(high: Int, low: Int) -> List[Byte] {
+  // The first of the longest runs of zeros, of two groups or more.
+  var gap = 8
+  var most = 1
+  var run = 0
+  for i in 0..8 {
+    run = group_at(high, low, i) == 0 ? run + 1 : 0
+    if run > most {
+      most = run
+      gap = i + 1 - run
+    }
+  }
+
+  var out: List[Byte] = []
+  var i = 0
+  while i < 8 {
+    if i == gap {
+      out.push(58)
+      out.push(58)
+      i += most
+      continue
+    }
+    if i > 0 and i != gap + most {
+      out.push(58)
+    }
+    let group = group_at(high, low, i)
+    if group > 0xFFF {
+      out.push(digit(group >> 12) & 127)
+    }
+    if group > 0xFF {
+      out.push(digit(group >> 8 & 15) & 127)
+    }
+    if group > 0xF {
+      out.push(digit(group >> 4 & 15) & 127)
+    }
+    out.push(digit(group & 15) & 127)
+    i++
+  }
+  out
+}
+
+private fn long(high: Int, low: Int) -> List[Byte] {
+  var out: List[Byte] = []
+  for i in 0..32 {
+    if i > 0 and i % 4 == 0 {
+      out.push(58)
+    }
+    let half = i < 16 ? high : low
+    out.push(digit(half >> (60 - 4 * (i % 16)) & 15) & 127)
+  }
+  out
+}
+
+/*
+  The digits from the last to the first, as the DNS looks for names of
+  addresses: `skip` of them left out.
+*/
+fn backwards(high: Int, low: Int, skip: Int) -> List[Byte] {
+  var out: List[Byte] = []
+  for i in skip..32 {
+    let half = i < 16 ? low : high
+    out.push(digit(half >> (4 * (i % 16)) & 15) & 127)
+    out.push(46)
+  }
+  out
+}
+
+// At most 60 bytes of a text that somebody else wrote, for a message: without
+// line breaks and other signs that would change a log or a terminal.
+fn shown(text: String) -> String {
+  var end = text.len() < 60 ? text.len() : 60
+  while end < text.len() and text.byte(end) & 0xC0 == 0x80 {
+    end -= 1
+  }
+  var out: List[Byte] = []
+  for i in 0..end {
+    let c = text.byte(i)
+    out.push(c < 32 or c == 127 ? 63 : c)
+  }
+  (out.to_bytes().to_string() ?? "") + (end < text.len() ? "..." : "")
+}

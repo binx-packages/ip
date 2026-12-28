@@ -1,0 +1,224 @@
+/*
+  index: which of many networks an address is in, the smallest one, in a few
+  steps however many there are.
+
+  A tree that takes 6 bits of the address at a time. A node says in 64 bits which
+  of its 64 ways go on, and in 64 more where the answer changes among the others,
+  so it needs no list of 64: counting ones finds the place. This is a "poptrie"
+  (Asai and Ohara, 2015).
+
+  Entries are 4 Ints each: the two halves of the address, the bits, and a number
+  that this file doesn't look at. They are in order, each network once. An IPv4
+  address stands at the start of the first half here, so its 32 bits come first.
+*/
+
+import addresses.numbers.{before, mask_high, mask_low}
+import math
+
+// The 6 bits that start at `offset`.
+@inline
+private fn six(high: Int, low: Int, offset: Int) -> Int {
+  if offset <= 58 {
+    return high >> (58 - offset) & 63
+  }
+  if offset < 64 {
+    return (high << (offset - 58) | low >> (122 - offset) & (1 << (offset - 58)) - 1) & 63
+  }
+  // 126 and 127 are followed by zeros.
+  offset <= 122 ? low >> (122 - offset) & 63 : low << (offset - 122) & 63
+}
+
+// From this many entries on, the first step takes 16 bits at once: half a
+// megabyte that saves two steps or three.
+let MANY = 4096
+
+/*
+  The tree in one list:
+
+  - where the answers start
+  - with many entries 65,536 Ints, one for each way to start: the place of a node,
+    or under 0 when that is the answer already: -2 minus the number of an entry
+  - 3 Ints a node: the ways that go on, where the answer changes, and where its
+    nodes and its answers begin, 32 bits each
+  - the answers: the number of an entry, or -1
+*/
+fn build(entries: List[Int]) -> List[Int] {
+  let count = entries.len() / 4
+  var tree = [0]
+  var answers: List[Int] = []
+  var slots: List[Int] = List.filled(64, -1)
+
+  // A node to make: its entries, the answer above it, and the bits before it.
+  var jobs: List[Int] = []
+  if count < MANY {
+    jobs.push(0)
+    jobs.push(count)
+    jobs.push(-1)
+    jobs.push(0)
+  } else {
+    for _ in 0..65536 {
+      tree.push(-1)
+    }
+    var i = 0
+    while i < count {
+      let v = entries[4 * i] >> 48 & 0xFFFF
+      let more = entries[4 * i + 2] - 16
+      if more <= 0 {
+        // Smaller networks come later, and write over the larger ones.
+        for s in v..v + (1 << -more) {
+          tree[1 + s] = -2 - i
+        }
+        i++
+        continue
+      }
+
+      // The others that go this way follow it.
+      let start = i
+      while i < count and entries[4 * i] >> 48 & 0xFFFF == v {
+        i++
+      }
+      let above = -2 - tree[1 + v]
+      tree[1 + v] = 65537 + 3 * (jobs.len() / 4)
+      jobs.push(start)
+      jobs.push(i)
+      jobs.push(above)
+      jobs.push(16)
+    }
+  }
+
+  // The nodes that a node goes on to follow each other.
+  let nodes = tree.len()
+  var at = 0
+  while at < jobs.len() {
+    let to = jobs[at + 1]
+    let offset = jobs[at + 3]
+    for v in 0..64 {
+      slots[v] = jobs[at + 2]
+    }
+
+    var ways = 0
+    let first_node = nodes + 3 * (jobs.len() / 4)
+    var i = jobs[at]
+    while i < to {
+      let v = six(entries[4 * i], entries[4 * i + 1], offset)
+      let more = entries[4 * i + 2] - offset - 6
+      if more <= 0 {
+        for s in v..v + (1 << -more) {
+          slots[s] = i
+        }
+        i++
+        continue
+      }
+      let start = i
+      while i < to and six(entries[4 * i], entries[4 * i + 1], offset) == v {
+        i++
+      }
+      ways = ways | 1 << v
+      jobs.push(start)
+      jobs.push(i)
+      jobs.push(slots[v])
+      jobs.push(offset + 6)
+    }
+
+    var changes = 0
+    var last = -2
+    let first_answer = answers.len()
+    for v in 0..64 {
+      if ways >> v & 1 == 0 and slots[v] != last {
+        last = slots[v]
+        answers.push(last)
+        changes = changes | 1 << v
+      }
+    }
+    tree.push(ways)
+    tree.push(changes)
+    tree.push(first_node << 32 | first_answer)
+    at += 4
+  }
+
+  tree[0] = tree.len()
+  for a in answers {
+    tree.push(a)
+  }
+  tree
+}
+
+// The number of the smallest network that has the address; -1 for none. `count`
+// is how many entries the tree was made of.
+fn find(tree: List[Int], count: Int, first: Int, second: Int) -> Int {
+  var high = first
+  var low = second
+  var node = 1
+  if count >= MANY {
+    node = tree[1 + (high >> 48 & 0xFFFF)]
+    if node < 0 {
+      return -2 - node
+    }
+    high = high << 16 | low >> 48 & 0xFFFF
+    low = low << 16
+  }
+  while true {
+    let v = high >> 58 & 63
+    let upto = (2 << v) -% 1
+    let starts = tree[node + 2]
+    if tree[node] >> v & 1 == 0 {
+      let place = (starts & 0xFFFF_FFFF) + math.count_ones(tree[node + 1] & upto) - 1
+      return tree[tree[0] + place]
+    }
+    node = (starts >> 32) + 3 * (math.count_ones(tree[node] & upto) - 1)
+    high = high << 6 | low >> 58 & 63
+    low = low << 6
+  }
+}
+
+// For each entry, the smallest other one that it's in; -1 for none.
+fn parents(entries: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  for i in 0..entries.len() / 4 {
+    let high = entries[4 * i]
+    let low = entries[4 * i + 1]
+    var p = i - 1
+    while p >= 0 {
+      let bits = entries[4 * p + 2]
+      if (entries[4 * p] ^ high) & mask_high(bits) == 0 and (entries[4 * p + 1] ^ low) & mask_low(bits) == 0 {
+        break
+      }
+      p = out[p]
+    }
+    out.push(p)
+  }
+  out
+}
+
+// How many entries come before this network.
+fn place(entries: List[Int], high: Int, low: Int, bits: Int) -> Int {
+  var from = 0
+  var to = entries.len() / 4
+  while from < to {
+    let middle = (from + to) / 2
+    let m = 4 * middle
+    let same = entries[m] == high and entries[m + 1] == low
+    let earlier = same ? entries[m + 2] < bits : before(entries[m], entries[m + 1], high, low)
+    from = earlier ? middle + 1 : from
+    to = earlier ? to : middle
+  }
+  from
+}
+
+// Of entries in order, the last of each that are the same network.
+fn once(entries: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  let n = entries.len()
+  var i = 0
+  while i < n {
+    let same = i + 4 < n and entries[i] == entries[i + 4] and entries[i + 1] == entries[i + 5] and entries[i + 2] == entries[i + 6]
+    if not same {
+      out.push(entries[i])
+      out.push(entries[i + 1])
+      out.push(entries[i + 2])
+      out.push(entries[i + 3])
+    }
+    i += 4
+  }
+  out
+}

@@ -1,0 +1,248 @@
+/*
+  address_test: addresses, endpoints, and what a failure says.
+*/
+
+import helping.{assert_fails, random, random_address, said}
+import ip
+import process
+
+private fn a(text: String) -> ip.Address {
+  ip.address(text) catch e { panic(e.message) }
+}
+
+// RFC 5952, section 4, and the examples of RFC 4291.
+fn test_the_usual_form() {
+  let forms = {
+    "2001:0db8::0001": "2001:db8::1",
+    "2001:db8:0:0:0:0:2:1": "2001:db8::2:1",
+    "2001:db8:0:1:1:1:1:1": "2001:db8:0:1:1:1:1:1",
+    "2001:0:0:1:0:0:0:1": "2001:0:0:1::1",
+    "2001:db8:0:0:1:0:0:1": "2001:db8::1:0:0:1",
+    "2001:DB8::ABCD": "2001:db8::abcd",
+    "0:0:0:0:0:0:0:0": "::",
+    "::ffff:c000:201": "::ffff:192.0.2.1",
+    "::13.1.68.3": "::d01:4403",
+    "1:2:3:4:5:6:7::": "1:2:3:4:5:6:7:0",
+    "::2:3:4:5:6:7:8": "0:2:3:4:5:6:7:8",
+    "1::": "1::",
+    "fe80::1%eth0": "fe80::1%eth0"
+  }
+  for text in forms.keys() {
+    assert_eq(a(text).text(), forms[text] ?? "")
+  }
+}
+
+fn test_what_a_failure_says() {
+  assert_fails(ip.address(""), "it's empty")
+  assert_fails(ip.address("1".repeat(1000)), "too long")
+  assert_fails(ip.address("1.2.3"), "3 of the 4 numbers")
+  assert_fails(ip.address("1.2.3.4.5"), "5 of the 4 numbers")
+  assert_fails(ip.address("1..3.4"), "missing between its dots")
+  assert_fails(ip.address("1.2.3.a"), "\"a\" isn't a number")
+  assert_fails(ip.address("010.0.0.1"), "read as octal")
+  assert_fails(ip.address("1.2.3.256"), "256 is more than 255")
+  assert_fails(ip.address("1.2.3.99999999999999999999"), "is more than 255")
+  assert_fails(ip.address("café"), "neither dots nor colons")
+  assert_fails(ip.address("10.0.0.0/8"), "it's a network")
+  assert_fails(ip.address("[::1]"), "an address with a port")
+  assert_fails(ip.address("1.2.3.4%eth0"), "only IPv6 has zones")
+  assert_fails(ip.address("fe80::1%"), "isn't a zone")
+  assert_fails(ip.address("fe80::1%{"x".repeat(65)}"), "isn't a zone")
+  assert_fails(ip.address("fe80::g%eth0"), "\"g\" isn't hexadecimal")
+  assert_fails(ip.address("1::2::3"), "more than once")
+  assert_fails(ip.address("1:::3"), "more than once")
+  assert_fails(ip.address("1:2:3"), "3 of its 8 groups")
+  assert_fails(ip.address("1:2:3:4:5:6:7:8:9"), "9 of its 8 groups")
+  assert_fails(ip.address("1:2:3:4::5:6:7:8"), "no group at all")
+  assert_fails(ip.address("12345::"), "more than 4 digits")
+  assert_fails(ip.address("1:2:3:4:5:6:7:"), "starts or ends with one")
+  assert_fails(ip.address("::1.2.3"), "at its end")
+  assert_fails(ip.address("::1.2.3.4:5"), "at its end")
+  assert_fails(ip.address("1:2:3:4:5:6:7:1.2.3.4"), "9 of its 8 groups")
+}
+
+// A text from a visitor goes into a log: no line breaks, and not too long.
+fn test_a_failure_shows_a_clean_text() {
+  assert_fails(ip.address("1.2.3.4\nadmin logged in"), "\"1.2.3.4?admin logged in\"")
+  assert_fails(ip.address("é".repeat(80)), "{"é".repeat(30)}...")
+  assert_fails(ip.address("a" + "é".repeat(80)), "a{"é".repeat(29)}...")
+}
+
+fn test_bytes_and_numbers() -> ! {
+  assert_eq(a("192.0.2.1").bytes().hex(), "c0000201")
+  assert_eq(a("2001:db8::ff").bytes().hex(), "20010db80000000000000000000000ff")
+  assert_eq(a("192.0.2.1").number(), 3221225985)
+  assert_eq(a("::1").number(), none)
+  assert_eq(ip.from_number(3221225985), a("192.0.2.1"))
+  assert_fails(ip.from_number(-1), "0 to 4294967295")
+  assert_fails(ip.from_number(1 << 32), "0 to 4294967295")
+  assert_fails(ip.from_bytes("abc".to_bytes()), "4 or 16 bytes, not 3")
+}
+
+fn test_versions() -> ! {
+  let v4 = a("192.0.2.1")
+  let v6 = a("2001:db8::1")
+  assert(v4.is_v4() and not v4.is_v6() and v4.size() == 32)
+  assert(v6.is_v6() and not v6.is_v4() and v6.size() == 128)
+
+  let mapped = v4.mapped()
+  assert_eq(mapped.text(), "::ffff:192.0.2.1")
+  assert(mapped.is_mapped() and not v4.is_mapped() and not v6.is_mapped())
+  assert_eq(mapped.unmapped(), v4)
+  assert_eq(v6.unmapped(), v6)
+  assert_eq(v6.mapped(), v6)
+  assert(mapped != v4)
+}
+
+fn test_zones() -> ! {
+  let with = a("fe80::1").with_zone("en0")
+  assert_eq(with.text(), "fe80::1%en0")
+  assert_eq(with.long_text(), "fe80:0000:0000:0000:0000:0000:0000:0001%en0")
+  assert_eq(with.zone(), "en0")
+  assert_eq(with.without_zone(), a("fe80::1"))
+  assert_eq(a("fe80::1").zone(), "")
+  assert_eq(said(with.next()), "fe80::2%en0")
+  assert_fails(a("127.0.0.1").with_zone("en0"), "only IPv6")
+  assert_fails(a("fe80::1").with_zone("e n"), "isn't a zone")
+}
+
+fn test_steps() {
+  assert_eq(said(a("192.0.2.255").next()), "192.0.3.0")
+  assert_eq(said(a("255.255.255.255").next()), "-")
+  assert_eq(said(a("0.0.0.0").previous()), "-")
+  assert_eq(said(a("::").previous()), "-")
+  assert_eq(said(a("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").next()), "-")
+  assert_eq(said(a("2001:db8::ffff:ffff:ffff:ffff").next()), "2001:db8:0:1::")
+  assert_eq(said(a("2001:db8:0:1::").previous()), "2001:db8::ffff:ffff:ffff:ffff")
+  assert_eq(said(a("10.0.0.0").plus(256)), "10.0.1.0")
+  assert_eq(said(a("10.0.0.0").plus(1 << 62)), "-")
+  assert_eq(a("10.0.0.0").steps_to(a("10.0.1.0")), 256)
+  assert_eq(a("10.0.1.0").steps_to(a("10.0.0.0")), -256)
+  assert_eq(a("10.0.1.0").steps_to(a("::")), none)
+  assert_eq(a("::").steps_to(a("::1:0:0:0:0")), none)
+}
+
+fn test_steps_there_and_back() {
+  for _ in 0..3000 {
+    let x = random_address()
+    let n = (random(1 << 32) - (1 << 31)) << (x.is_v4() ? 0 : random(32))
+    match x.plus(n) {
+      some(y) -> {
+        assert_eq(x.steps_to(y), n)
+        assert_eq(said(y.plus(-n)), x.text())
+        assert_eq(n == 0, x == y)
+        assert_eq(n > 0, x.is_before(y))
+      }
+      none -> {}
+    }
+  }
+}
+
+fn test_bits() -> ! {
+  assert_eq(a("192.0.2.7").bits_and(a("255.255.255.0")).text(), "192.0.2.0")
+  assert_eq(a("192.0.2.0").bits_or(a("0.0.0.7")).text(), "192.0.2.7")
+  assert_eq(a("255.255.255.0").bits_not().text(), "0.0.0.255")
+  assert_eq(a("ffff::").bits_not().text(), "0:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+  assert_fails(a("::").bits_and(a("0.0.0.0")), "same version")
+  assert_fails(a("::").bits_or(a("0.0.0.0")), "same version")
+}
+
+fn test_masks() -> ! {
+  assert_eq(a("255.255.255.0").mask_bits(), 24)
+  assert_eq(a("0.0.0.0").mask_bits(), 0)
+  assert_eq(a("255.255.255.255").mask_bits(), 32)
+  assert_eq(a("ffff:ffff::").mask_bits(), 32)
+  assert_eq(a("::").mask_bits(), 0)
+  assert_eq(a("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").mask_bits(), 128)
+  assert_fails(a("255.0.255.0").mask_bits(), "isn't a mask")
+  assert_fails(a("0.0.0.255").mask_bits(), "isn't a mask")
+  assert_fails(a("ffff::1").mask_bits(), "isn't a mask")
+}
+
+fn test_order() -> ! {
+  var all = [a("::1"), a("10.0.0.2"), a("fe80::1%b"), a("8000::"), a("fe80::1%a"), a("10.0.0.1"), a("255.0.0.0")]
+  all.sort_with(fn(x, y) => x.is_before(y))
+  var texts: List[String] = []
+  for x in all {
+    texts.push(x.text())
+  }
+  assert_eq(texts.join(" "), "10.0.0.1 10.0.0.2 255.0.0.0 ::1 8000:: fe80::1%a fe80::1%b")
+  assert_eq(a("::1").compare(a("::1")), 0)
+}
+
+fn test_reverse_names() -> ! {
+  assert_eq(ip.from_reverse_name("1.2.0.192.IN-ADDR.ARPA."), a("192.0.2.1"))
+  let bad = [
+    "", "1.2.0.in-addr.arpa", "1.2.0.256.in-addr.arpa", "1.2.0.192.example.com", "a".repeat(100),
+    "{"0.".repeat(31)}ip6.arpa", "{"0.".repeat(31)}00.ip6.arpa", "{"0.".repeat(31)}g.ip6.arpa"
+  ]
+  for name in bad {
+    assert_fails(ip.from_reverse_name(name), "isn't the reverse name")
+  }
+}
+
+fn test_endpoints() -> ! {
+  let e = ip.endpoint("[fe80::1%eth0]:443")
+  assert_eq(e.address().zone(), "eth0")
+  assert_eq(e.port(), 443)
+  assert_eq(e.text(), "[fe80::1%eth0]:443")
+  assert_eq(ip.endpoint_of(a("192.0.2.1"), 80).text(), "192.0.2.1:80")
+  assert_fails(ip.endpoint_of(a("192.0.2.1"), 65536), "0 to 65535")
+  assert_fails(ip.endpoint_of(a("192.0.2.1"), -1), "0 to 65535")
+  assert_fails(ip.endpoint("192.0.2.1"), "has no port")
+  assert_fails(ip.endpoint("192.0.2.1:"), "isn't a port")
+  assert_fails(ip.endpoint("192.0.2.1:65536"), "isn't a port")
+  assert_fails(ip.endpoint("192.0.2.1:+80"), "isn't a port")
+  assert_fails(ip.endpoint("::1:80"), "brackets go around IPv6")
+  assert_fails(ip.endpoint("[192.0.2.1]:80"), "brackets go around IPv6")
+  assert_fails(ip.endpoint("cafe.example:80"), "isn't an address")
+
+  var all = [ip.endpoint("10.0.0.2:1")?, ip.endpoint("10.0.0.1:9")?, ip.endpoint("10.0.0.1:8")?]
+  all.sort_with(fn(x, y) => x.is_before(y))
+  assert_eq(all[0].text(), "10.0.0.1:8")
+  assert_eq(all[2].text(), "10.0.0.2:1")
+}
+
+// What a visitor may send never stops the program, and what is read comes back
+// the same.
+fn test_random_texts() {
+  let signs = "0123456789abcdefABCDEF::::....%/[]-gx é"
+  for _ in 0..20000 {
+    var text = random(3) == 0 ? random_address().text() : ""
+    for _ in 0..random(12) {
+      let at = random(38)
+      text += signs.slice(at, at + 1)
+    }
+    match ip.address(text) {
+      ok(x) -> assert_eq(a(x.text()), x)
+      err(_) -> {}
+    }
+    let _ = ip.host(text) catch _ { none }
+    match ip.endpoint(text) {
+      ok(e) -> assert_eq(ip.endpoint(e.text()) ?? e, e)
+      err(_) -> {}
+    }
+    match ip.network_around(text) {
+      ok(n) -> assert_eq(ip.network(n.text()) ?? n, n)
+      err(_) -> {}
+    }
+    match ip.range(text) {
+      ok(r) -> assert_eq(ip.range(r.text()) ?? r, r)
+      err(_) -> {}
+    }
+    let _ = ip.from_reverse_name(text) catch _ { a("::") }
+  }
+}
+
+// The tests' own `assert_fails` says no when nothing failed, or in another way.
+fn test_the_helper_of_these_tests() {
+  let fine: Int! = 5
+  let missing: Int! = NotFound("no address")
+  for got in [fine, missing] {
+    let p = spawn assert_fails(got, "no address")
+    match p.wait() {
+      Crashed(_) -> {}
+      _ -> assert(false)
+    }
+  }
+}

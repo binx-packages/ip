@@ -1,0 +1,210 @@
+/*
+  reading: addresses from text. Each function reads the bytes from `from` up to
+  `to`, once.
+
+  Strict on purpose: "010.0.0.1" is 8.0.0.1 for some programs and 10.0.0.1 for
+  others, and a check that reads an address otherwise than the program that
+  connects is no check. What those programs take is in loosely.bx.
+*/
+
+let DOT = 46
+let COLON = 58
+
+// ================================================================ IPv4
+
+// Four numbers from 0 to 255 without zeros in front; -1 for anything else.
+fn v4(text: String, from: Int, to: Int) -> Int {
+  if from < 0 or to > text.len() or to - from < 7 or to - from > 15 {
+    return -1
+  }
+  var value = 0
+  var part = 0
+  var digits = 0
+  var dots = 0
+  for i in from..to {
+    let c = text.byte(i)
+    if c == DOT {
+      if digits == 0 {
+        return -1
+      }
+      value = value << 8 | part
+      part = 0
+      digits = 0
+      dots++
+      continue
+    }
+    let digit = c - 48
+    if digit < 0 or digit > 9 or (digits > 0 and part == 0) {
+      return -1
+    }
+    part = part * 10 + digit
+    digits++
+    if part > 255 {
+      return -1
+    }
+  }
+  dots == 3 and digits > 0 ? value << 8 | part : -1
+}
+
+// ================================================================ IPv6
+
+// For each sign of ASCII, "0" and the ones after it for the 16 digits, and "p"
+// for what isn't one. Asking a table is quicker than comparing.
+let DIGITS = "pppppppppppppppppppppppppppppppppppppppppppppppp0123456789ppppppp:;<=>?pppppppppppppppppppppppppp:;<=>?ppppppppppppppppppppppppp"
+
+// What a hexadecimal digit stands for; 64 or more for another sign.
+@inline
+fn hex(c: Int) -> Int {
+  c > 127 ? 64 : DIGITS.byte(c) - 48
+}
+
+/*
+  The two halves of an address, or an empty list when the text isn't one. The
+  groups go into `high` and `low` one after another; when there's a "::", those
+  before it are moved to where they belong at the end.
+*/
+fn v6(text: String, from: Int, to: Int) -> List[Int] {
+  var high = 0
+  var low = 0
+  if from < 0 or to > text.len() or to - from < 2 or to - from > 45 {
+    return []
+  }
+  var groups = 0
+  var gap = -1
+  var i = from
+  if text.byte(i) == COLON {
+    if text.byte(i + 1) != COLON {
+      return []
+    }
+    gap = 0
+    i += 2
+  }
+
+  while i < to {
+    // Up to 4 digits.
+    let start = i
+    var group = 0
+    var digit = hex(text.byte(i))
+    while digit < 16 and i - start < 4 {
+      group = group << 4 | digit
+      i++
+      digit = i < to ? hex(text.byte(i)) : 16
+    }
+    if i == start or groups == 8 {
+      return []
+    }
+
+    // The last 32 bits may be written as an IPv4 address.
+    let next = i < to ? text.byte(i) : 0
+    if next == DOT {
+      let last = v4(text, start, to)
+      if last < 0 or groups > 6 {
+        return []
+      }
+      high = high << 32 | low >> 32 & 0xFFFF_FFFF
+      low = low << 32 | last
+      groups += 2
+      break
+    }
+    high = high << 16 | low >> 48 & 0xFFFF
+    low = low << 16 | group
+    groups++
+    if i == to {
+      break
+    }
+
+    // One colon goes on, two are the gap, and there's only one gap.
+    if next != COLON or i + 1 == to {
+      return []
+    }
+    i++
+    if text.byte(i) == COLON {
+      if gap >= 0 {
+        return []
+      }
+      gap = groups
+      i++
+    }
+  }
+  if gap < 0 ? groups != 8 : groups == 8 {
+    return []
+  }
+
+  if gap >= 0 {
+    // What follows the gap stays, and the rest goes to the start.
+    let after = groups - gap
+    let keep_high = after <= 4 ? 0 : (1 << (16 * after - 64)) - 1
+    let keep_low = after >= 4 ? -1 : (1 << (16 * after)) - 1
+    let h = high & ~keep_high
+    let l = low & ~keep_low
+    let by = 128 - 16 * groups
+    let up = by >= 128 ? 0 : by >= 64 ? l << (by - 64) : h << by | l >> (64 - by) & (1 << by) - 1
+    high = up | (high & keep_high)
+    low = (by >= 64 ? 0 : l << by) | (low & keep_low)
+  }
+  [high, low]
+}
+
+// ================================================================ what's wrong
+
+// Why `v4` said no.
+fn problem_v4(text: String) -> String {
+  let parts = text.split(".")
+  if parts.len() != 4 {
+    return "it has {parts.len()} of the 4 numbers of an IPv4 address"
+  }
+  var large = ""
+  for part in parts {
+    if part == "" {
+      return "a number is missing between its dots"
+    }
+    for i in 0..part.len() {
+      if part.byte(i) < 48 or part.byte(i) > 57 {
+        return "\"{part}\" isn't a number"
+      }
+    }
+    if part.len() > 1 and part.byte(0) == 48 {
+      return "\"{part}\" starts with a 0, which some programs read as octal"
+    }
+    if large == "" and (part.len() > 3 or (part.to_int() ?? 0) > 255) {
+      large = part
+    }
+  }
+  "{large} is more than 255"
+}
+
+// Why `v6` said no.
+fn problem_v6(text: String) -> String {
+  let sides = text.split("::")
+  if sides.len() > 2 or text.contains(":::") {
+    return "it has \"::\" more than once"
+  }
+  let groups = text.split(":")
+  var count = 0
+  for i in 0..groups.len() {
+    let group = groups[i]
+    if group.contains(".") {
+      if i < groups.len() - 1 or v4(group, 0, group.len()) < 0 {
+        return "\"{group}\" isn't an IPv4 address at its end"
+      }
+      count += 2
+      continue
+    }
+    for k in 0..group.len() {
+      if hex(group.byte(k)) > 15 {
+        return "\"{group}\" isn't hexadecimal"
+      }
+    }
+    if group.len() > 4 {
+      return "\"{group}\" has more than 4 digits"
+    }
+    count += group == "" ? 0 : 1
+  }
+  if sides.len() == 2 {
+    return "\"::\" stands for no group at all, since it has {count} of 8"
+  }
+  if text.starts_with(":") or text.ends_with(":") {
+    return "it starts or ends with one \":\""
+  }
+  "it has {count} of its 8 groups"
+}

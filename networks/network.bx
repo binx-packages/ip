@@ -1,0 +1,320 @@
+/*
+  network: a network, as 192.0.2.0/24: every address that starts with the same
+  bits.
+*/
+
+import addresses.{address, numbers, writing}
+import networks.{range}
+
+// The most networks that `split` gives unless told otherwise.
+let MOST = 65_536
+
+/*
+  Made by `ip.network` and the functions beside it. Its address is always the
+  first one, so two networks are equal (`==`) when they have the same addresses.
+*/
+type Network {
+  private high: Int
+  private low: Int
+  // Out of 128, for IPv4 too.
+  private wide: Int
+  private v4: Bool
+
+  // "192.0.2.0/24"
+  fn text(self) -> String {
+    "{self.first().text()}/{self.bits()}"
+  }
+
+  // How many bits all its addresses share: 24 for a /24.
+  fn bits(self) -> Int {
+    self.v4 ? self.wide - 96 : self.wide
+  }
+
+  fn is_v4(self) -> Bool {
+    self.v4
+  }
+
+  fn is_v6(self) -> Bool {
+    not self.v4
+  }
+
+  // Whether it has one address only: a /32, or a /128 in IPv6.
+  fn is_single(self) -> Bool {
+    self.wide == 128
+  }
+
+  // ================================================================ its addresses
+
+  fn first(self) -> address.Address {
+    address.of(self.high, self.low, self.v4)
+  }
+
+  // In IPv4 it's the broadcast address of the network.
+  fn last(self) -> address.Address {
+    address.of(self.high | ~numbers.mask_high(self.wide), self.low | ~numbers.mask_low(self.wide), self.v4)
+  }
+
+  // 255.255.255.0 for a /24.
+  fn mask(self) -> address.Address {
+    let low = numbers.mask_low(self.wide)
+    address.of(self.v4 ? 0 : numbers.mask_high(self.wide), self.v4 ? low & numbers.V4_LAST : low, self.v4)
+  }
+
+  // 0.0.0.255 for a /24, as access lists of routers have it.
+  fn wildcard(self) -> address.Address {
+    self.mask().bits_not()
+  }
+
+  // From the first to the last.
+  fn range(self) -> range.Range {
+    range.of(self.first(), self.last())
+  }
+
+  // The addresses that a computer can have. In IPv4 that leaves out the first
+  // and the last of a network, unless it's a /31 or a /32.
+  fn hosts(self) -> range.Range {
+    if not self.v4 or self.wide >= 127 {
+      return self.range()
+    }
+    range.of(address.of_v4(self.low + 1), address.of_v4(address.low_of(self.last()) - 1))
+  }
+
+  // How many addresses it has; `none` when an Int can't say it (a /65 of IPv6
+  // or a larger one).
+  fn count(self) -> Int? {
+    if self.wide > 65 {
+      return 1 << (128 - self.wide)
+    }
+    none
+  }
+
+  // ================================================================ what is in it
+
+  // An IPv4 address counts also when it's written as IPv6 (::ffff:192.0.2.1),
+  // and a zone changes nothing: see "What counts as being in it" in the README.
+  fn contains(self, a: address.Address) -> Bool {
+    let high = address.high_of(a)
+    let low = address.low_of(a)
+    if self.v4 and high == 0 and low >> 32 == 0xFFFF {
+      return in_it(self.high, self.low, self.wide, 0, low & numbers.V4_LAST)
+    }
+    self.v4 == a.is_v4() and in_it(self.high, self.low, self.wide, high, low)
+  }
+
+  // Whether every address of `other` is in it; its own are.
+  fn covers(self, other: Network) -> Bool {
+    self.v4 == other.v4 and self.wide <= other.wide and in_it(self.high, self.low, self.wide, other.high, other.low)
+  }
+
+  // Whether they share an address. Then one of them covers the other.
+  fn overlaps(self, other: Network) -> Bool {
+    self.covers(other) or other.covers(self)
+  }
+
+  // ================================================================ larger and smaller ones
+
+  // The one of `bits` bits that it's in. Invalid with more bits than it has.
+  fn supernet(self, bits: Int) -> Network! {
+    if bits < 0 or bits > self.bits() {
+      return Invalid("ip: {self.text()} isn't in a network of {bits} bits: 0 to {self.bits()}")
+    }
+    cut(self.high, self.low, self.v4 ? bits + 96 : bits, self.v4)
+  }
+
+  // The one twice as large; `none` for a /0.
+  fn parent(self) -> Network? {
+    if self.bits() == 0 {
+      return none
+    }
+    cut(self.high, self.low, self.wide - 1, self.v4)
+  }
+
+  // The other half of its parent: 10.0.1.0/24 for 10.0.0.0/24. `none` for a /0.
+  fn sibling(self) -> Network? {
+    if self.bits() == 0 {
+      return none
+    }
+    let bit_high = numbers.mask_high(self.wide) ^ numbers.mask_high(self.wide - 1)
+    let bit_low = numbers.mask_low(self.wide) ^ numbers.mask_low(self.wide - 1)
+    Network(self.high ^ bit_high, self.low ^ bit_low, self.wide, self.v4)
+  }
+
+  // The smallest one that covers both. Invalid for IPv4 with IPv6.
+  fn together_with(self, other: Network) -> Network! {
+    address.same_version(self.first(), other.first())?
+    let same = numbers.alike(self.high, self.low, other.high, other.low)
+    let fewest = self.wide < other.wide ? self.wide : other.wide
+    cut(self.high, self.low, same < fewest ? same : fewest, self.v4)
+  }
+
+  // Its parts of `bits` bits, in order. Invalid when there would be more than
+  // 65,536: `split_into` takes another number, and `part` gives one of them.
+  fn split(self, bits: Int) -> List[Network]! {
+    self.split_into(bits, MOST)
+  }
+
+  fn split_into(self, bits: Int, most: Int) -> List[Network]! {
+    let parts = self.parts(bits)?
+    let count = parts ?? most + 1
+    if count > most {
+      return Invalid("ip: {self.text()} has more than {most} networks of {bits} bits")
+    }
+    var out: List[Network] = []
+    for i in 0..count {
+      out.push(self.nth(bits, i))
+    }
+    out
+  }
+
+  // How many parts of `bits` bits it has; `none` when an Int can't say it.
+  fn parts(self, bits: Int) -> Int?! {
+    if bits < self.bits() or bits > (self.v4 ? 32 : 128) {
+      return Invalid("ip: {self.text()} can't be split in networks of {bits} bits: {self.bits()} to {self.v4 ? 32 : 128}")
+    }
+    if bits - self.bits() < 63 {
+      return 1 << (bits - self.bits())
+    }
+    none
+  }
+
+  // The part number `i` of `bits` bits, from 0: 10.3.0.0/16 for 10.0.0.0/8, 16
+  // and 3. NotFound when it has fewer.
+  fn part(self, bits: Int, i: Int) -> Network! {
+    let parts = self.parts(bits)?
+    let count = parts ?? 1 << 62
+    if i < 0 or i >= count {
+      return NotFound("ip: {self.text()} has no part {i} of {bits} bits")
+    }
+    self.nth(bits, i)
+  }
+
+  private fn nth(self, bits: Int, i: Int) -> Network {
+    let wide = self.v4 ? bits + 96 : bits
+    let by = 128 - wide
+    let low = by >= 64 ? 0 : i << by
+    // The only part of 128 more bits is the network itself.
+    let high = by == 0 or by == 128 ? 0 : by >= 64 ? i << (by - 64) : i >> (64 - by)
+    Network(self.high | high, self.low | low, wide, self.v4)
+  }
+
+  // ================================================================ order and names
+
+  // Under 0 when it's before `other`, 0 when they're the same. By the first
+  // address, and of two that start together the larger network comes first.
+  fn compare(self, other: Network) -> Int {
+    let first = self.first().compare(other.first())
+    first == 0 ? self.wide - other.wide : first
+  }
+
+  fn is_before(self, other: Network) -> Bool {
+    self.compare(other) < 0
+  }
+
+  /*
+    The zones of the DNS that hold the names of its addresses: one for a /24
+    ("2.0.192.in-addr.arpa"), and several when its bits don't end where a zone
+    does: a /23 has two.
+  */
+  fn reverse_zones(self) -> List[String] {
+    let step = self.v4 ? 8 : 4
+    let own = self.bits()
+    let bits = (own + step - 1) / step * step
+    var out: List[String] = []
+    for i in 0..1 << (bits - own) {
+      out.push(zone_name(self.nth(bits, i)))
+    }
+    out
+  }
+}
+
+private fn zone_name(n: Network) -> String {
+  if not n.v4 {
+    return (writing.backwards(n.high, n.low, (128 - n.wide) / 4).to_bytes().to_string() ?? "") + "ip6.arpa"
+  }
+  var out = "in-addr.arpa"
+  for i in 0..n.bits() / 8 {
+    out = "{n.low >> (24 - 8 * i) & 255}.{out}"
+  }
+  out
+}
+
+@inline
+private fn in_it(high: Int, low: Int, bits: Int, a_high: Int, a_low: Int) -> Bool {
+  (high ^ a_high) & numbers.mask_high(bits) == 0 and (low ^ a_low) & numbers.mask_low(bits) == 0
+}
+
+// ================================================================ for the other files
+
+// `wide` is out of 128. What comes after those bits is left out.
+fn cut(high: Int, low: Int, wide: Int, v4: Bool) -> Network {
+  Network(high & numbers.mask_high(wide), low & numbers.mask_low(wide), wide, v4)
+}
+
+fn around(a: address.Address, bits: Int) -> Network! {
+  if bits < 0 or bits > a.size() {
+    return Invalid("ip: a network of {a.text()} has 0 to {a.size()} bits, not {bits}")
+  }
+  cut(address.high_of(a), address.low_of(a), bits + 128 - a.size(), a.is_v4())
+}
+
+// From lists of 3 Ints, as covering.networks gives them.
+fn all_of(items: List[Int], v4: Bool, out: List[Network]) -> List[Network] {
+  var all = out
+  for i in 0..items.len() / 3 {
+    all.push(Network(items[3 * i], items[3 * i + 1], items[3 * i + 2], v4))
+  }
+  all
+}
+
+// ================================================================ from text
+
+// "192.0.2.0/24". Invalid when the address isn't its first one.
+fn read(text: String) -> Network! {
+  let n = read_around(text, false)
+  let first = n.first()
+  let slash = text.find("/") ?? 0
+  let given = address.read(text.slice(0, slash))
+  if given != first {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a network: its first address is {first.text()}. Write {n.text()}, or use ip.network_around")
+  }
+  n
+}
+
+// The same with any address of the network, or, with `alone`, only an address.
+fn read_around(text: String, alone: Bool) -> Network! {
+  let slash = text.find("/") ?? -1
+  if slash < 0 {
+    if alone {
+      let a = address.read(text)
+      return around(a, a.size())
+    }
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a network: it has no / with its bits, like 192.0.2.0/24")
+  }
+  let a = address.read(text.slice(0, slash))
+  let bits = small_number(text, slash + 1, 3)
+  if bits < 0 {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a network: what follows the / isn't a number of bits")
+  }
+  if a.zone() != "" {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a network: a network has no zone")
+  }
+  around(a, bits)
+}
+
+// The number from a byte of a text to its end, of `most` digits; -1 when it
+// isn't one, or has zeros in front.
+fn small_number(text: String, from: Int, most: Int) -> Int {
+  let size = text.len() - from
+  if size < 1 or size > most or (size > 1 and text.byte(from) == 48) {
+    return -1
+  }
+  var n = 0
+  for i in from..text.len() {
+    let digit = text.byte(i) - 48
+    if digit < 0 or digit > 9 {
+      return -1
+    }
+    n = n * 10 + digit
+  }
+  n
+}

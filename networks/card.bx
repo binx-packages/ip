@@ -1,0 +1,31 @@
+/*
+  card: an address with the network it's in, as a network card has it:
+  192.168.1.10/24.
+*/
+
+import addresses.{address}
+import networks.{network}
+
+// Made by `ip.card`.
+type Card {
+  private its_address: address.Address
+  private its_network: network.Network
+
+  // "192.168.1.10/24"
+  fn text(self) -> String {
+    "{self.its_address.text()}/{self.its_network.bits()}"
+  }
+
+  fn address(self) -> address.Address {
+    self.its_address
+  }
+
+  fn network(self) -> network.Network {
+    self.its_network
+  }
+}
+
+fn read(text: String) -> Card! {
+  let n = network.read_around(text, false)
+  Card(address.read(text.slice(0, text.find("/") ?? 0))?, n)
+}

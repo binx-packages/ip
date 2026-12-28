@@ -1,0 +1,139 @@
+/*
+  table: the networks with a meaning of their own, from IANA's registries of
+  special-purpose addresses, and multicast.
+
+  Written by tools/special.py: don't edit it by hand.
+*/
+
+import special.{kind}
+
+// Of each network the two halves of its address, its bits out of 128, and which
+// row of ROWS says the rest. The largest come first, so the last one that has an
+// address is the one that counts.
+
+let V4 = [
+  0, 3758096384, 100, 0,
+  0, 4026531840, 100, 1,
+  0, 0, 104, 2,
+  0, 167772160, 104, 3,
+  0, 2130706432, 104, 4,
+  0, 1681915904, 106, 5,
+  0, 2886729728, 108, 6,
+  0, 3323068416, 111, 7,
+  0, 2851995648, 112, 8,
+  0, 3232235520, 112, 9,
+  0, 3221225472, 120, 10,
+  0, 3221225984, 120, 11,
+  0, 3223307264, 120, 12,
+  0, 3224682752, 120, 13,
+  0, 3227017984, 120, 14,
+  0, 3232706560, 120, 15,
+  0, 3325256704, 120, 16,
+  0, 3405803776, 120, 17,
+  0, 3221225472, 125, 18,
+  0, 0, 128, 19,
+  0, 3221225480, 128, 20,
+  0, 3221225481, 128, 21,
+  0, 3221225482, 128, 22,
+  0, 3221225642, 128, 23,
+  0, 3221225643, 128, 24,
+  0, 3227017986, 128, 25,
+  0, 4294967295, 128, 26
+]
+
+let V6 = [
+  0, 0, 0, 27,
+  2305843009213693952, 0, 3, 28,
+  -288230376151711744, 0, 7, 29,
+  -72057594037927936, 0, 8, 30,
+  -108086391056891904, 0, 10, 31,
+  -90071992547409920, 0, 10, 32,
+  2306405959167115264, 0, 16, 33,
+  6845471433603153920, 0, 16, 34,
+  4611404543450677248, 0, 20, 35,
+  2306124484190404608, 0, 23, 36,
+  2306124552909881344, 0, 28, 37,
+  2306124621629358080, 0, 28, 38,
+  2306124690348834816, 0, 28, 39,
+  2306124484190404608, 0, 32, 40,
+  2306124497075306496, 0, 32, 41,
+  2306139568115548160, 0, 32, 42,
+  28428538856144896, 0, 48, 43,
+  2306124492780339200, 0, 48, 44,
+  2306124501388230656, 0, 48, 45,
+  2747196114145902592, 0, 48, 46,
+  72057594037927936, 0, 64, 47,
+  72057594037927937, 0, 64, 48,
+  0, 281470681743360, 96, 49,
+  28428538856079360, 0, 96, 50,
+  0, 0, 128, 51,
+  0, 1, 128, 52,
+  2306124488485371904, 1, 128, 53,
+  2306124488485371904, 2, 128, 54,
+  2306124488485371904, 3, 128, 55
+]
+
+// A 1 for each way to start (8 bits) that has only usual addresses.
+let USUAL_V4 = "0111111111011111111111111111111111111111111111111111111111111111111111111111111111111111111111111111011111111111111111111111111011111111111111111111111111111111111111111011011111111111111111110111110111101111111111111111111100000000000000000000000000000000"
+
+// A 1 for each way to start (8 bits) that has only usual addresses.
+let USUAL_V6 = "0000000000000000000000000000000001111101111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+let ROWS = [
+  kind.Row(kind.Multicast, "Multicast", "RFC 5771", false, true, true, false),
+  kind.Row(kind.Reserved, "Reserved", "RFC 1112, Section 4", false, false, false, false),
+  kind.Row(kind.ThisNetwork, "This network", "RFC 791, Section 3.2", true, false, false, false),
+  kind.Row(kind.Private, "Private-Use", "RFC 1918", true, true, true, false),
+  kind.Row(kind.Loopback, "Loopback", "RFC 1122, Section 3.2.1.3", false, false, false, false),
+  kind.Row(kind.CarrierNat, "Shared Address Space", "RFC 6598", true, true, true, false),
+  kind.Row(kind.Private, "Private-Use", "RFC 1918", true, true, true, false),
+  kind.Row(kind.Benchmarking, "Benchmarking", "RFC 2544", true, true, true, false),
+  kind.Row(kind.LinkLocal, "Link Local", "RFC 3927", true, true, false, false),
+  kind.Row(kind.Private, "Private-Use", "RFC 1918", true, true, true, false),
+  kind.Row(kind.Protocol, "IETF Protocol Assignments", "RFC 6890, Section 2.1", false, false, false, false),
+  kind.Row(kind.Documentation, "Documentation (TEST-NET-1)", "RFC 5737", false, false, false, false),
+  kind.Row(kind.Public, "AS112-v4", "RFC 7535", true, true, true, true),
+  kind.Row(kind.Public, "AMT", "RFC 7450", true, true, true, true),
+  kind.Row(kind.Tunnel, "Deprecated (6to4 Relay Anycast)", "RFC 7526", false, false, false, false),
+  kind.Row(kind.Public, "Direct Delegation AS112 Service", "RFC 7534", true, true, true, true),
+  kind.Row(kind.Documentation, "Documentation (TEST-NET-2)", "RFC 5737", false, false, false, false),
+  kind.Row(kind.Documentation, "Documentation (TEST-NET-3)", "RFC 5737", false, false, false, false),
+  kind.Row(kind.Protocol, "IPv4 Service Continuity Prefix", "RFC 7335", true, true, true, false),
+  kind.Row(kind.Unspecified, "This host on this network", "RFC 1122, Section 3.2.1.3", true, false, false, false),
+  kind.Row(kind.Protocol, "IPv4 dummy address", "RFC 7600; RFC-ietf-intarea-v4-via-v6-12", true, false, false, false),
+  kind.Row(kind.Public, "Port Control Protocol Anycast", "RFC 7723", true, true, true, true),
+  kind.Row(kind.Public, "Traversal Using Relays around NAT Anycast", "RFC 8155", true, true, true, true),
+  kind.Row(kind.Protocol, "NAT64/DNS64 Discovery", "RFC 8880; RFC 7050, Section 2.2", false, false, false, false),
+  kind.Row(kind.Protocol, "NAT64/DNS64 Discovery", "RFC 8880; RFC 7050, Section 2.2", false, false, false, false),
+  kind.Row(kind.Tunnel, "6a44-relay anycast address", "RFC 6751", true, true, true, false),
+  kind.Row(kind.Broadcast, "Limited Broadcast", "RFC 8190; RFC 919, Section 7", false, true, false, false),
+  kind.Row(kind.Reserved, "Not given out: only 2000::/3 is", "RFC 4291", false, false, false, false),
+  kind.Row(kind.Public, "", "", false, false, false, true),
+  kind.Row(kind.Private, "Unique-Local", "RFC 4193; RFC 8190", true, true, true, false),
+  kind.Row(kind.Multicast, "Multicast", "RFC 4291", false, true, true, false),
+  kind.Row(kind.LinkLocal, "Link-Local Unicast", "RFC 4291", true, true, false, false),
+  kind.Row(kind.Private, "Site-Local, deprecated", "RFC 3879", false, false, false, false),
+  kind.Row(kind.Tunnel, "6to4", "RFC 3056", true, true, true, false),
+  kind.Row(kind.SegmentRouting, "Segment Routing (SRv6) SIDs", "RFC 9602", true, true, true, false),
+  kind.Row(kind.Documentation, "Documentation", "RFC 9637", false, false, false, false),
+  kind.Row(kind.Protocol, "IETF Protocol Assignments", "RFC 2928", false, false, false, false),
+  kind.Row(kind.Protocol, "Deprecated (previously ORCHID)", "RFC 4843", false, false, false, false),
+  kind.Row(kind.Public, "ORCHIDv2", "RFC 7343", true, true, true, true),
+  kind.Row(kind.Public, "Drone Remote ID Protocol Entity Tags (DETs) Prefix", "RFC 9374", true, true, true, true),
+  kind.Row(kind.Tunnel, "TEREDO", "RFC 4380; RFC 8190", true, true, true, false),
+  kind.Row(kind.Public, "AMT", "RFC 7450", true, true, true, true),
+  kind.Row(kind.Documentation, "Documentation", "RFC 3849", false, false, false, false),
+  kind.Row(kind.Translation, "IPv4-IPv6 Translation", "RFC 8215", true, true, true, false),
+  kind.Row(kind.Benchmarking, "Benchmarking", "RFC 5180; RFC Errata 1752", true, true, true, false),
+  kind.Row(kind.Public, "AS112-v6", "RFC 7535", true, true, true, true),
+  kind.Row(kind.Public, "Direct Delegation AS112 Service", "RFC 7534", true, true, true, true),
+  kind.Row(kind.Discard, "Discard-Only Address Block", "RFC 6666", true, true, true, false),
+  kind.Row(kind.Discard, "Dummy IPv6 Prefix", "RFC 9780", true, false, false, false),
+  kind.Row(kind.Mapped, "IPv4-mapped Address", "RFC 4291", false, false, false, false),
+  kind.Row(kind.Translation, "IPv4-IPv6 Translation", "RFC 6052", true, true, true, true),
+  kind.Row(kind.Unspecified, "Unspecified Address", "RFC 4291", true, false, false, false),
+  kind.Row(kind.Loopback, "Loopback Address", "RFC 4291", false, false, false, false),
+  kind.Row(kind.Public, "Port Control Protocol Anycast", "RFC 7723", true, true, true, true),
+  kind.Row(kind.Public, "Traversal Using Relays around NAT Anycast", "RFC 8155", true, true, true, true),
+  kind.Row(kind.Public, "DNS-SD Service Registration Protocol Anycast", "RFC 9665", true, true, true, true)
+]

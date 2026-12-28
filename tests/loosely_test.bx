@@ -1,0 +1,62 @@
+/*
+  loosely_test: hosts of URLs, as Node goes to them (tests/data/hosts.txt).
+*/
+
+import fs
+import helping.{assert_fails}
+import ip
+
+private fn answer(text: String) -> String {
+  match ip.host(text) {
+    ok(found) -> match found {
+      some(a) -> a.text()
+      none -> "name"
+    }
+    err(_) -> "-"
+  }
+}
+
+fn test_the_same_as_the_url_standard() -> ! {
+  for line in fs.lines("tests/data/hosts.txt") {
+    let cells = line.split("\t")
+
+    // Names are for the DNS, and Node also refuses empty labels in them.
+    let got = answer(cells[0])
+    assert_eq("{cells[0]} {got}", "{cells[0]} {got == "name" and cells[1] == "-" ? "name" : cells[1]}")
+    if cells[1] == "-" {
+      assert(got == "-" or got == "name", got)
+    }
+  }
+}
+
+fn test_every_way_to_write_this_computer() {
+  let ways = ["127.0.0.1", "127.1", "127.0.1", "2130706433", "0x7f000001", "0x7F.1", "0177.0.0.1", "017700000001", "127.0.0.1."]
+  for text in ways {
+    assert_eq(answer(text), "127.0.0.1")
+  }
+  assert_eq(answer("[::1]"), "::1")
+  assert_eq(answer("[::ffff:127.0.0.1]"), "::ffff:127.0.0.1")
+  assert_eq(answer("0"), "0.0.0.0")
+  assert_eq(answer("0x"), "0.0.0.0")
+}
+
+fn test_names() {
+  for text in ["cafe.example", "10.example", "1e3.example.org", "0xg", "a.0xg", "localhost.", "."] {
+    assert_eq(answer(text), "name")
+  }
+}
+
+fn test_what_is_neither() {
+  assert_fails(ip.host(""), "empty")
+  assert_fails(ip.host("::1"), "in brackets")
+  assert_fails(ip.host("[127.0.0.1]"), "around IPv6")
+  assert_fails(ip.host("[cafe"), "no such sign")
+  assert_fails(ip.host("127.0.0.1/admin"), "no such sign")
+  assert_fails(ip.host("127%2e0.0.1"), "no such sign")
+  assert_fails(ip.host("ana@127.0.0.1"), "no such sign")
+  assert_fails(ip.host("１２７.0.0.1"), "idna.to_ascii")
+  assert_fails(ip.host("256.0.0.1"), "ends with a number")
+  assert_fails(ip.host("1.2.3.4.5"), "ends with a number")
+  assert_fails(ip.host("cafe.08"), "ends with a number")
+  assert_fails(ip.host("99999999999999999999999999999999"), "ends with a number")
+}

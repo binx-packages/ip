@@ -1,0 +1,4 @@
+github.com/gaissmai/bart v0.32.2 h1:kGVLA9pYyE7niDMPKEJXf01HDuXZkqp3vbrAHvVLJgk=
+github.com/gaissmai/bart v0.32.2/go.mod h1:GREWQfTLRWz/c5FTOsIw+KkscuFkIV5t8Rp7Nd1Td5c=
+go4.org/netipx v0.0.0-20260823151212-3075585bcbeb h1:XBM4hvfwGAttkkiTIFfeigdfcL1xIfdKXqFdgiHGtDs=
+go4.org/netipx v0.0.0-20260823151212-3075585bcbeb/go.mod h1:PLyyIXexvUFg3Owu6p/WfdlivPbZJsZdgWZlrGope/Y=

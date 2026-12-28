@@ -1,0 +1,343 @@
+/*
+  covering: calculating with whole networks and ranges, on numbers alone.
+
+  A list of ranges has 4 Ints for each: the first address, then the last, as
+  their two halves (addresses/numbers.bx). "Tidy" ranges are in order, and there
+  is at least one address between two of them.
+*/
+
+import addresses.numbers.{before, less, mask_high, mask_low}
+import math
+
+// ================================================================ in order
+
+// Records of 4 Ints by their first two, and with `bits` by the third too, which
+// is then 0 to 128. Equal ones stay as they came.
+fn sorted(items: List[Int], bits: Bool) -> List[Int] {
+  if items.len() >= 4 * 512 {
+    return sorted_by_digits(items, bits)
+  }
+  var out = items
+  var width = 4
+  while width < out.len() and not is_sorted(out, bits) {
+    out = pass(out, width, bits)
+    width *= 2
+  }
+  out
+}
+
+// Many records: into 2,048 heaps by the last 11 bits, then by the 11 before
+// them, and so on. When all of them have the same 11 there's nothing to do.
+private fn sorted_by_digits(items: List[Int], bits: Bool) -> List[Int] {
+  let n = items.len()
+  var a = items
+  var b: List[Int] = List.filled(n, 0)
+  var starts: List[Int] = List.filled(2048, 0)
+  for round in 0..13 {
+    // First the bits, then the second half, then the first one.
+    let field = round == 0 ? 2 : round < 7 ? 1 : 0
+    let shift = round == 0 ? 0 : 11 * ((round - 1) % 6)
+    if round == 0 and not bits {
+      continue
+    }
+
+    for d in 0..2048 {
+      starts[d] = 0
+    }
+    var i = field
+    while i < n {
+      starts[a[i] >> shift & 2047] += 4
+      i += 4
+    }
+    if starts[a[field] >> shift & 2047] == n {
+      continue
+    }
+    var sum = 0
+    for d in 0..2048 {
+      let its = starts[d]
+      starts[d] = sum
+      sum += its
+    }
+
+    i = 0
+    while i < n {
+      let d = a[i + field] >> shift & 2047
+      let to = starts[d]
+      starts[d] = to + 4
+      b[to] = a[i]
+      b[to + 1] = a[i + 1]
+      b[to + 2] = a[i + 2]
+      b[to + 3] = a[i + 3]
+      i += 4
+    }
+    let done = b
+    b = a
+    a = done
+  }
+  a
+}
+
+@inline
+private fn follows(a: List[Int], i: Int, j: Int, bits: Bool) -> Bool {
+  a[i] == a[j] and a[i + 1] == a[j + 1] ? not bits or a[i + 2] <= a[j + 2] : before(a[i], a[i + 1], a[j], a[j + 1])
+}
+
+private fn is_sorted(a: List[Int], bits: Bool) -> Bool {
+  var i = 0
+  while i + 4 < a.len() {
+    if not follows(a, i, i + 4, bits) {
+      return false
+    }
+    i += 4
+  }
+  true
+}
+
+// Joins each two parts of `width` Ints that are in order.
+private fn pass(a: List[Int], width: Int, bits: Bool) -> List[Int] {
+  let n = a.len()
+  var out: List[Int] = List.filled(n, 0)
+  var start = 0
+  while start < n {
+    let middle = start + width < n ? start + width : n
+    let end = middle + width < n ? middle + width : n
+    var i = start
+    var j = middle
+    for k in 0..(end - start) / 4 {
+      let to = start + 4 * k
+      let left = j >= end or (i < middle and follows(a, i, j, bits))
+      let from = left ? i : j
+      out[to] = a[from]
+      out[to + 1] = a[from + 1]
+      out[to + 2] = a[from + 2]
+      out[to + 3] = a[from + 3]
+      i += left ? 4 : 0
+      j += left ? 0 : 4
+    }
+    start = end
+  }
+  out
+}
+
+// ================================================================ ranges
+
+// Joins the ranges of a list in order that touch or overlap.
+fn joined(items: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  if items.len() == 0 {
+    return out
+  }
+  var first_high = items[0]
+  var first_low = items[1]
+  var last_high = items[2]
+  var last_low = items[3]
+  var i = 4
+  while i < items.len() {
+    let high = items[i]
+    let low = items[i + 1]
+
+    // The address before this range; before 0 there is none, and it touches.
+    let prior_low = low -% 1
+    let prior_high = low == 0 ? high -% 1 : high
+    if (high | low) == 0 or not before(last_high, last_low, prior_high, prior_low) {
+      if before(last_high, last_low, items[i + 2], items[i + 3]) {
+        last_high = items[i + 2]
+        last_low = items[i + 3]
+      }
+    } else {
+      out.push(first_high)
+      out.push(first_low)
+      out.push(last_high)
+      out.push(last_low)
+      first_high = high
+      first_low = low
+      last_high = items[i + 2]
+      last_low = items[i + 3]
+    }
+    i += 4
+  }
+  out.push(first_high)
+  out.push(first_low)
+  out.push(last_high)
+  out.push(last_low)
+  out
+}
+
+// Two lists in order as one.
+fn together(a: List[Int], b: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  var j = 0
+  while i < a.len() or j < b.len() {
+    let left = j >= b.len() or (i < a.len() and not before(b[j], b[j + 1], a[i], a[i + 1]))
+    if left {
+      out.push(a[i])
+      out.push(a[i + 1])
+      out.push(a[i + 2])
+      out.push(a[i + 3])
+      i += 4
+    } else {
+      out.push(b[j])
+      out.push(b[j + 1])
+      out.push(b[j + 2])
+      out.push(b[j + 3])
+      j += 4
+    }
+  }
+  out
+}
+
+// What two tidy lists share.
+fn common(a: List[Int], b: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  var j = 0
+  while i < a.len() and j < b.len() {
+    let a_first = before(a[i], a[i + 1], b[j], b[j + 1])
+    let high = a_first ? b[j] : a[i]
+    let low = a_first ? b[j + 1] : a[i + 1]
+    let a_ends = before(a[i + 2], a[i + 3], b[j + 2], b[j + 3])
+    let end_high = a_ends ? a[i + 2] : b[j + 2]
+    let end_low = a_ends ? a[i + 3] : b[j + 3]
+    if not before(end_high, end_low, high, low) {
+      out.push(high)
+      out.push(low)
+      out.push(end_high)
+      out.push(end_low)
+    }
+    i += a_ends ? 4 : 0
+    j += a_ends ? 0 : 4
+  }
+  out
+}
+
+// Every address up to the last one that a tidy list doesn't have.
+fn others(a: List[Int], last_high: Int, last_low: Int) -> List[Int] {
+  var out: List[Int] = []
+  var high = 0
+  var low = 0
+  var i = 0
+  while i < a.len() {
+    if before(high, low, a[i], a[i + 1]) {
+      out.push(high)
+      out.push(low)
+      out.push(a[i + 1] == 0 ? a[i] -% 1 : a[i])
+      out.push(a[i + 1] -% 1)
+    }
+    if a[i + 2] == last_high and a[i + 3] == last_low {
+      return out
+    }
+    low = a[i + 3] +% 1
+    high = low == 0 ? a[i + 2] +% 1 : a[i + 2]
+    i += 4
+  }
+  out.push(high)
+  out.push(low)
+  out.push(last_high)
+  out.push(last_low)
+  out
+}
+
+// Where the last range is that starts at this address or before it; -4 for none.
+fn place(a: List[Int], high: Int, low: Int) -> Int {
+  var from = 0
+  var to = a.len() / 4
+  while from < to {
+    let middle = (from + to) / 2
+    let after = before(high, low, a[4 * middle], a[4 * middle + 1])
+    to = after ? middle : to
+    from = after ? from : middle + 1
+  }
+  4 * from - 4
+}
+
+// Whether a tidy list has every address from the first to the last.
+fn has(a: List[Int], high: Int, low: Int, last_high: Int, last_low: Int) -> Bool {
+  let at = place(a, high, low)
+  at >= 0 and not before(a[at + 2], a[at + 3], last_high, last_low)
+}
+
+fn has_one(a: List[Int], high: Int, low: Int) -> Bool {
+  has(a, high, low, high, low)
+}
+
+// Whether two tidy lists share an address.
+fn meet(a: List[Int], b: List[Int]) -> Bool {
+  var i = 0
+  var j = 0
+  while i < a.len() and j < b.len() {
+    if before(a[i + 2], a[i + 3], b[j], b[j + 1]) {
+      i += 4
+    } else if before(b[j + 2], b[j + 3], a[i], a[i + 1]) {
+      j += 4
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+// How many addresses the ranges have; -1 when it's more than an Int holds.
+fn how_many(a: List[Int]) -> Int {
+  var sum = 0
+  var i = 0
+  while i < a.len() {
+    let less_one = a[i + 3] -% a[i + 1]
+    let high = a[i + 2] -% a[i] -% (less(a[i + 3], a[i + 1]) ? 1 : 0)
+    if high != 0 or less_one < 0 or sum +% less_one < 0 or sum +% less_one +% 1 < 0 {
+      return -1
+    }
+    sum = sum +% less_one +% 1
+    i += 4
+  }
+  sum
+}
+
+// ================================================================ networks
+
+/*
+  The fewest networks that make up the ranges, 3 Ints each: the two halves of
+  the first address, and the bits out of 128. None has fewer bits than `widest`.
+*/
+fn networks(a: List[Int], widest: Int) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  while i < a.len() {
+    var high = a[i]
+    var low = a[i + 1]
+    let last_high = a[i + 2]
+    let last_low = a[i + 3]
+    while true {
+      // The largest that starts here and doesn't go past the end.
+      let zeros = low == 0 ? 64 + math.trailing_zeros(high) : math.trailing_zeros(low)
+      let size = largest(last_high -% high -% (less(last_low, low) ? 1 : 0), last_low -% low)
+      let most = zeros < size ? zeros : size
+      let bits = 128 - most < widest ? widest : 128 - most
+      out.push(high)
+      out.push(low)
+      out.push(bits)
+
+      let end_high = high | ~mask_high(bits)
+      let end_low = low | ~mask_low(bits)
+      if end_high == last_high and end_low == last_low {
+        break
+      }
+      low = end_low +% 1
+      high = low == 0 ? end_high +% 1 : end_high
+    }
+    i += 4
+  }
+  out
+}
+
+// The most zeros at the end of a network that has no more than this many
+// addresses and one.
+@inline
+private fn largest(high: Int, low: Int) -> Int {
+  let more = low +% 1
+  let top = more == 0 ? high +% 1 : high
+  if more == 0 and top == 0 {
+    return 128
+  }
+  top == 0 ? 63 - math.leading_zeros(more) : 127 - math.leading_zeros(top)
+}

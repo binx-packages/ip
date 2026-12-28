@@ -1,0 +1,195 @@
+/*
+  speed: addresses, sets and tables, beside the same in Go (bench/go) and Rust
+  (bench/rust), on the same random networks.
+
+    binx run bench/speed.bx                 as a program is built by default
+    binx run --unchecked bench/speed.bx     tuned
+
+  Each line has a name, the best time of several turns in ns, and a number that
+  must be the same in the three languages.
+*/
+
+import ip
+import time
+
+let V4 = ["192.168.100.1", "10.0.0.1", "203.0.113.77", "8.8.8.8"]
+let V6 = ["2001:db8::1", "2606:4700:4700::1111", "fe80::1ff:fe23:4567:890a", "2001:0db8:0000:0000:0000:ff00:0042:8329"]
+let CALLS = 1_000_000
+
+// The best time of a turn, for one of its `per` parts.
+fn show(name: String, per: Int, turns: Int, work: fn() -> Int) {
+  var best = 1 << 62
+  var sum = 0
+  for _ in 0..turns {
+    let start = time.now_ns()
+    sum = work()
+    let took = time.now_ns() - start
+    best = took < best ? took : best
+  }
+  print("{name}\t{(best.to_float() / per.to_float()).fixed(1)}\t{sum}")
+}
+
+fn must[T](got: T!) -> T {
+  got catch e { panic(e.message) }
+}
+
+// The same numbers in the three programs.
+@unchecked(overflow)
+fn after(n: Int) -> Int {
+  n * 6364136223846793005 + 1442695040888963407
+}
+
+@inline
+fn upto(n: Int, most: Int) -> Int {
+  ((n >> 33) & 0x7FFFFFFF) % most
+}
+
+fn v4_networks(count: Int, seed: Int) -> List[ip.Network] {
+  var out: List[ip.Network] = []
+  var n = seed
+  for _ in 0..count {
+    n = after(n)
+    let a = must(ip.from_number(upto(n, 0x7FFFFFFF) * 2 & 0xFFFFFFFF))
+    n = after(n)
+    out.push(must(a.network(16 + upto(n, 9))))
+  }
+  out
+}
+
+fn v6_address(seed: Int) -> ip.Address {
+  var n = seed
+  var data: List[Int] = [0x2A, 0]
+  for _ in 0..7 {
+    n = after(n)
+    let two = upto(n, 65536)
+    data.push(two >> 8)
+    data.push(two & 255)
+  }
+  must(ip.from_bytes(Bytes.from_list(data) ?? "".to_bytes()))
+}
+
+fn v6_networks(count: Int, seed: Int) -> List[ip.Network] {
+  var out: List[ip.Network] = []
+  var n = seed
+  for _ in 0..count {
+    n = after(n)
+    out.push(must(v6_address(n).network(29 + upto(n, 20))))
+  }
+  out
+}
+
+fn v4_addresses(count: Int, seed: Int) -> List[ip.Address] {
+  var out: List[ip.Address] = []
+  var n = seed
+  for _ in 0..count {
+    n = after(n)
+    out.push(must(ip.from_number(upto(n, 0x7FFFFFFF) * 2 & 0xFFFFFFFF)))
+  }
+  out
+}
+
+fn v6_addresses(count: Int, seed: Int) -> List[ip.Address] {
+  var out: List[ip.Address] = []
+  var n = seed
+  for _ in 0..count {
+    n = after(n)
+    out.push(v6_address(n))
+  }
+  out
+}
+
+fn set_of(networks: List[ip.Network]) -> ip.Set {
+  var ranges: List[ip.Range] = []
+  for n in networks {
+    ranges.push(n.range())
+  }
+  ip.set_of(ranges)
+}
+
+fn table_of(networks: List[ip.Network]) -> ip.Table[Int] {
+  var entries: List[ip.Entry[Int]] = []
+  for i in 0..networks.len() {
+    entries.push(ip.Entry(networks[i], i))
+  }
+  ip.table(entries)
+}
+
+fn parse(texts: List[String]) -> Int {
+  var sum = 0
+  for i in 0..CALLS {
+    match ip.address(texts[i & 3]) {
+      ok(a) -> sum += a.is_v4() ? 1 : 2
+      err(_) -> {}
+    }
+  }
+  sum
+}
+
+fn write(all: List[ip.Address]) -> Int {
+  var sum = 0
+  for a in all {
+    sum += a.text().len()
+  }
+  sum
+}
+
+fn count_in(s: ip.Set, all: List[ip.Address]) -> Int {
+  var sum = 0
+  for a in all {
+    sum += s.contains(a) ? 1 : 0
+  }
+  sum
+}
+
+fn look_up(t: ip.Table[Int], all: List[ip.Address]) -> Int {
+  var sum = 0
+  for a in all {
+    sum += t.get(a) ?? 0
+  }
+  sum
+}
+
+fn count_public(all: List[ip.Address]) -> Int {
+  var sum = 0
+  for a in all {
+    sum += a.is_public() ? 1 : 0
+  }
+  sum
+}
+
+fn main() {
+  let some4 = v4_addresses(200_000, 5)
+  let some6 = v6_addresses(200_000, 6)
+  show("parse v4", CALLS, 7, fn() => parse(V4))
+  show("parse v6", CALLS, 7, fn() => parse(V6))
+  show("text v4", 200_000, 20, fn() => write(some4))
+  show("text v6", 200_000, 20, fn() => write(some6))
+  show("is_public v4", 200_000, 20, fn() => count_public(some4))
+
+  let small = v4_networks(1_000, 1)
+  let a4 = v4_networks(20_000, 2)
+  let b4 = v4_networks(20_000, 3)
+  let n6 = v6_networks(20_000, 4)
+  show("set of 20,000 v4", 20_000, 10, fn() => set_of(a4).ranges().len())
+  show("set of 20,000 v6", 20_000, 10, fn() => set_of(n6).ranges().len())
+  let a = set_of(a4)
+  let b = set_of(b4)
+  let six = set_of(n6)
+  show("union", 40_000, 20, fn() => a.union(b).ranges().len())
+  show("common", 40_000, 20, fn() => a.common(b).ranges().len())
+  show("without", 40_000, 20, fn() => a.without(b).ranges().len())
+  show("set to networks", 20_000, 20, fn() => a.networks().len())
+  show("in a set of 20,000 v4", 200_000, 10, fn() => count_in(a, some4))
+  show("in a set of 20,000 v6", 200_000, 10, fn() => count_in(six, some6))
+
+  let few = table_of(small)
+  let many4 = v4_networks(200_000, 7)
+  let many6 = v6_networks(200_000, 8)
+  show("table of 200,000 v4", 200_000, 5, fn() => table_of(many4).len())
+  show("table of 200,000 v6", 200_000, 5, fn() => table_of(many6).len())
+  let t4 = table_of(many4)
+  let t6 = table_of(many6)
+  show("look up in 1,000 v4", 200_000, 10, fn() => look_up(few, some4))
+  show("look up in 200,000 v4", 200_000, 10, fn() => look_up(t4, some4))
+  show("look up in 200,000 v6", 200_000, 10, fn() => look_up(t6, some6))
+}

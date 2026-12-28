@@ -1,0 +1,48 @@
+/*
+  numbers: an address as two Ints, its first 64 bits (`high`) and its last 64
+  (`low`). An IPv4 address stands in the last 32 bits, with zeros before it.
+
+  An Int has a sign and an address doesn't: turning the first bit around makes
+  `<` compare them as they are.
+*/
+
+import math
+
+let SIGN = 1 << 63
+let V4_LAST = 0xFFFF_FFFF
+
+// a < b, for numbers without a sign.
+@inline
+fn less(a: Int, b: Int) -> Bool {
+  (a ^ SIGN) < (b ^ SIGN)
+}
+
+// a < b, for whole addresses.
+@inline
+fn before(a_high: Int, a_low: Int, b_high: Int, b_low: Int) -> Bool {
+  a_high == b_high ? less(a_low, b_low) : less(a_high, b_high)
+}
+
+// The first and last halves of a mask of `bits` ones, 0 to 128.
+@inline
+fn mask_high(bits: Int) -> Int {
+  bits <= 0 ? 0 : bits >= 64 ? -1 : -1 << (64 - bits)
+}
+
+@inline
+fn mask_low(bits: Int) -> Int {
+  mask_high(bits - 64)
+}
+
+// How many ones a mask starts with; -1 when others follow a zero.
+fn ones(high: Int, low: Int) -> Int {
+  let first = math.leading_zeros(~high)
+  let count = first < 64 ? first : 64 + math.leading_zeros(~low)
+  high == mask_high(count) and low == mask_low(count) ? count : -1
+}
+
+// The bits that two addresses start with in common.
+@inline
+fn alike(a_high: Int, a_low: Int, b_high: Int, b_low: Int) -> Int {
+  a_high == b_high ? 64 + math.leading_zeros(a_low ^ b_low) : math.leading_zeros(a_high ^ b_high)
+}

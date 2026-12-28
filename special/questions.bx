@@ -1,0 +1,206 @@
+/*
+  questions: what an address is for, and whether it's one of the internet.
+*/
+
+import addresses.{address, numbers}
+import networks.{network, range, set}
+import special.{kind, table}
+
+// How far a multicast address goes (RFC 7346).
+enum Scope {
+  ThisInterface = "interface-local"
+  ThisLink = "link-local"
+  ThisRealm = "realm-local"
+  ThisAdmin = "admin-local"
+  ThisSite = "site-local"
+  ThisOrganization = "organization-local"
+  Everywhere = "global"
+}
+
+/*
+  What IANA says about a network with a meaning of its own.
+
+  - source, destination  whether it may stand in a packet as one or the other
+  - forwardable          whether a router passes it on
+  - global               whether the whole internet reaches it
+*/
+type Special {
+  network: network.Network
+  kind: kind.Kind
+  name: String
+  rfc: String
+  source: Bool
+  destination: Bool
+  forwardable: Bool
+  global: Bool
+}
+
+extend address.Address {
+  /*
+    Whether it's an address of the internet, that everybody reaches. Not one of a
+    private network, of this computer, nor any other of IANA's registries that
+    isn't for everybody. An IPv4 address inside an IPv6 one (mapped, or for a
+    translator) counts as what it is. False with a zone.
+
+    Ask it before a program goes to an address that a visitor gave.
+  */
+  fn is_public(self) -> Bool {
+    if self.zone() != "" {
+      return false
+    }
+    let a = self.unmapped()
+    let high = address.high_of(a)
+    let low = address.low_of(a)
+    if (a.is_v4() ? table.USUAL_V4.byte(low >> 24) : table.USUAL_V6.byte(high >> 56 & 255)) == 49 {
+      return true
+    }
+    if high == TRANSLATION and low >> 32 == 0 {
+      return address.of_v4(low).is_public()
+    }
+    row_of(a).global
+  }
+
+  // What it's for: "public", "private", "loopback"...
+  fn kind(self) -> kind.Kind {
+    row_of(self.unmapped()).kind
+  }
+
+  // What IANA says about it; `none` for an address without a meaning of its own.
+  fn special(self) -> Special? {
+    let a = self.unmapped()
+    let at = row_at(a)
+    let row = table.ROWS[at < 0 ? 0 : a.is_v4() ? table.V4[at + 3] : table.V6[at + 3]]
+    if at < 0 or row.rfc == "" {
+      return none
+    }
+    describe(row, at, a.is_v4())
+  }
+
+  fn is_private(self) -> Bool {
+    self.kind() == kind.Private
+  }
+
+  // This computer: 127.0.0.1, ::1.
+  fn is_loopback(self) -> Bool {
+    self.kind() == kind.Loopback
+  }
+
+  fn is_link_local(self) -> Bool {
+    self.kind() == kind.LinkLocal
+  }
+
+  fn is_multicast(self) -> Bool {
+    self.kind() == kind.Multicast
+  }
+
+  // 0.0.0.0 or ::, as a server that listens on every address says it.
+  fn is_unspecified(self) -> Bool {
+    self.kind() == kind.Unspecified
+  }
+
+  fn is_documentation(self) -> Bool {
+    self.kind() == kind.Documentation
+  }
+
+  // How far a multicast address goes. `none` when it isn't one, or doesn't say:
+  // of IPv4 only 224.0.0.0/24 does.
+  fn multicast_scope(self) -> Scope? {
+    let a = self.unmapped()
+    let low = address.low_of(a)
+    if a.is_v4() {
+      if low >> 8 == 0xE00000 {
+        return ThisLink
+      }
+      return none
+    }
+    if address.high_of(a) >> 56 != -1 {
+      return none
+    }
+    match address.high_of(a) >> 48 & 15 {
+      1 -> ThisInterface
+      2 -> ThisLink
+      3 -> ThisRealm
+      4 -> ThisAdmin
+      5 -> ThisSite
+      8 -> ThisOrganization
+      14 -> Everywhere
+      _ -> none
+    }
+  }
+}
+
+// The first half of 64:ff9b::/96, where translators put IPv4 addresses.
+let TRANSLATION = 0x64_FF9B_0000_0000
+
+// An address of IPv4 that nothing is said about.
+let USUAL = kind.Row(kind.Public, "", "", true, true, true, true)
+
+// Where the smallest network that has the address starts in V4 or V6; -1 for none.
+private fn last_with(networks: List[Int], high: Int, low: Int) -> Int {
+  var at = -1
+  var i = 0
+  while i < networks.len() {
+    let bits = networks[i + 2]
+    let its = (networks[i] ^ high) & numbers.mask_high(bits) == 0 and (networks[i + 1] ^ low) & numbers.mask_low(bits) == 0
+    at = its ? i : at
+    i += 4
+  }
+  at
+}
+
+private fn row_at(a: address.Address) -> Int {
+  last_with(a.is_v4() ? table.V4 : table.V6, address.high_of(a), address.low_of(a))
+}
+
+private fn row_of(a: address.Address) -> kind.Row {
+  let at = row_at(a)
+  if at < 0 {
+    return USUAL
+  }
+  table.ROWS[a.is_v4() ? table.V4[at + 3] : table.V6[at + 3]]
+}
+
+private fn describe(row: kind.Row, at: Int, v4: Bool) -> Special {
+  let items = v4 ? table.V4 : table.V6
+  let n = network.cut(items[at], items[at + 1], items[at + 2], v4)
+  Special(n, row.kind, row.name, row.rfc, row.source, row.destination, row.forwardable, row.global)
+}
+
+// ================================================================ for the door
+
+// Every network with a meaning of its own, IPv4 first, the largest first.
+fn all() -> List[Special] {
+  var out: List[Special] = []
+  for v4 in [true, false] {
+    let items = v4 ? table.V4 : table.V6
+    for i in 0..items.len() / 4 {
+      let row = table.ROWS[items[4 * i + 3]]
+      if row.rfc != "" {
+        out.push(describe(row, 4 * i, v4))
+      }
+    }
+  }
+  out
+}
+
+// The addresses that `is_public` says yes to.
+fn public() -> set.Set {
+  var out = set.of([])
+  for v4 in [true, false] {
+    let items = v4 ? table.V4 : table.V6
+    out = v4 ? out.complement().only_v4() : out
+    for i in 0..items.len() / 4 {
+      let one = set.of([network.cut(items[4 * i], items[4 * i + 1], items[4 * i + 2], v4).range()])
+      out = table.ROWS[items[4 * i + 3]].global ? out.union(one) : out.without(one)
+    }
+  }
+
+  // Of the addresses for translators, those with a public one in them.
+  let translated = network.cut(TRANSLATION, 0, 96, false).range()
+  var inside: List[range.Range] = []
+  for r in out.only_v4().ranges() {
+    let first = address.of_v6(TRANSLATION, address.low_of(r.first()))
+    inside.push(range.of(first, address.of_v6(TRANSLATION, address.low_of(r.last()))))
+  }
+  out.without(set.of([translated])).union(set.of(inside))
+}

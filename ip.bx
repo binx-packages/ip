@@ -1,0 +1,136 @@
+/*
+  ip: addresses of IPv4 and IPv6, and networks of them, for BinX.
+
+    import ip
+
+    let a = ip.address("192.168.1.10")?
+    a.is_public()                                        // false
+    ip.network("192.168.0.0/16")?.contains(a)            // true
+
+    let office = ip.set(["203.0.113.0/24", "2001:db8::/32"])?
+    office.contains(a)                                   // false
+
+    let countries = ip.table([ip.Entry(ip.network("192.0.2.0/24")?, "ca")])
+    countries.get(ip.address("192.0.2.7")?)              // "ca"
+
+  It only calculates: nothing here connects to anything, and the package needs no
+  permission.
+
+  This file is the door. Addresses are in addresses/, networks, ranges, sets and
+  tables in networks/, and what addresses are for in special/.
+*/
+
+export addresses.address.{Address}
+export addresses.endpoint.{Endpoint}
+export networks.card.{Card}
+export networks.network.{Network}
+export networks.range.{Range}
+export networks.set.{Set}
+export networks.table.{Entry, Table}
+export special.kind.{Kind}
+export special.questions.{Scope, Special}
+
+import addresses.{loosely}
+
+// ================================================================ addresses
+
+// "192.0.2.1", "2001:db8::1" or "fe80::1%eth0". Invalid says what's wrong. Only
+// the forms that every program reads alike: no "010.0.0.1", no "10.1".
+fn address(text: String) -> Address! {
+  address.read(text)
+}
+
+// From 4 bytes or 16, as they travel in a network.
+fn from_bytes(data: Bytes) -> Address! {
+  address.read_bytes(data)
+}
+
+// The IPv4 address of a number, 0 to 4294967295.
+fn from_number(n: Int) -> Address! {
+  address.read_number(n)
+}
+
+// From the name that the DNS has for it: "1.2.0.192.in-addr.arpa".
+fn from_reverse_name(name: String) -> Address! {
+  address.read_reverse(name)
+}
+
+/*
+  What a browser or curl goes to for the host of a URL: "2130706433", "0x7f.1" and
+  "[::ffff:127.0.0.1]" too. `none` when it's a name, for the DNS. Invalid when
+  it's neither.
+*/
+fn host(text: String) -> Address?! {
+  loosely.host(text)
+}
+
+// "192.0.2.1:443" or "[2001:db8::1]:443".
+fn endpoint(text: String) -> Endpoint! {
+  endpoint.read(text)
+}
+
+fn endpoint_of(a: Address, port: Int) -> Endpoint! {
+  endpoint.of(a, port)
+}
+
+// ================================================================ networks
+
+// "192.0.2.0/24". Invalid for "192.0.2.7/24", which is an address of it: that's
+// what `network_around` reads.
+fn network(text: String) -> Network! {
+  network.read(text)
+}
+
+// The network that an address is in, "192.0.2.7/24" as a network card has it.
+// An address alone is a network of one.
+fn network_around(text: String) -> Network! {
+  network.read_around(text, true)
+}
+
+// An address with the network it's in: "192.168.1.10/24".
+fn card(text: String) -> Card! {
+  card.read(text)
+}
+
+// "192.0.2.10-192.0.2.20", both included.
+fn range(text: String) -> Range! {
+  range.read(text)
+}
+
+// The fewest networks with the addresses of all these.
+fn aggregate(networks: List[Network]) -> List[Network] {
+  var ranges: List[Range] = []
+  for n in networks {
+    ranges.push(n.range())
+  }
+  set.of(ranges).networks()
+}
+
+// ================================================================ many of them
+
+// Networks, ranges and addresses: ip.set(["10.0.0.0/8", "192.0.2.10-192.0.2.20",
+// "2001:db8::1"]). Invalid says which one can't be read.
+fn set(texts: List[String]) -> Set! {
+  set.read(texts)
+}
+
+fn set_of(ranges: List[Range]) -> Set {
+  set.of(ranges)
+}
+
+// A value for each network. Of the same one twice, the last counts.
+fn table[T](entries: List[Entry[T]]) -> Table[T] {
+  table.of(entries)
+}
+
+// ================================================================ what addresses are for
+
+// Every address that `is_public` says yes to. Make it once and keep it.
+fn public_addresses() -> Set {
+  questions.public()
+}
+
+// The networks with a meaning of their own, as IANA has them.
+fn special_networks() -> List[Special] {
+  questions.all()
+}

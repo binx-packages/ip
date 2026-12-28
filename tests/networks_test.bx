@@ -1,0 +1,436 @@
+/*
+  networks_test: networks, ranges, sets and tables.
+*/
+
+import helping.{assert_fails, networks_text, random, random_address, said}
+import ip
+
+private fn a(text: String) -> ip.Address {
+  ip.address(text) catch e { panic(e.message) }
+}
+
+private fn n(text: String) -> ip.Network {
+  ip.network(text) catch e { panic(e.message) }
+}
+
+private fn shown(found: ip.Network?) -> String {
+  match found {
+    some(x) -> x.text()
+    none -> "-"
+  }
+}
+
+// ================================================================ networks
+
+fn test_reading_networks() -> ! {
+  assert_fails(ip.network("192.0.2.7/24"), "Write 192.0.2.0/24, or use ip.network_around")
+  assert_fails(ip.network("192.0.2.0"), "has no /")
+  assert_fails(ip.network("192.0.2.0/33"), "0 to 32 bits, not 33")
+  assert_fails(ip.network("::/129"), "0 to 128 bits, not 129")
+  assert_fails(ip.network("192.0.2.0/"), "isn't a number of bits")
+  assert_fails(ip.network("192.0.2.0/08"), "isn't a number of bits")
+  assert_fails(ip.network("192.0.2.0/255.255.255.0"), "isn't a number of bits")
+  assert_fails(ip.network("192.0.2.0/2x"), "isn't a number of bits")
+  assert_fails(ip.network("fe80::%eth0/64"), "has no zone")
+  assert_fails(ip.network("cafe/8"), "neither dots")
+
+  assert_eq(ip.network_around("192.0.2.7/24"), n("192.0.2.0/24"))
+  assert_eq(ip.network_around("192.0.2.7"), n("192.0.2.7/32"))
+  assert_eq(ip.network_around("::1"), n("::1/128"))
+}
+
+fn test_an_address_with_its_network() -> ! {
+  let card = ip.card("192.168.1.10/24")
+  assert_eq(card.text(), "192.168.1.10/24")
+  assert_eq(card.address(), a("192.168.1.10"))
+  assert_eq(card.network(), n("192.168.1.0/24"))
+  assert_fails(ip.card("192.168.1.10"), "has no /")
+}
+
+fn test_a_network() -> ! {
+  let x = n("192.0.2.0/24")
+  assert_eq(x.bits(), 24)
+  assert(x.is_v4() and not x.is_v6() and not x.is_single())
+  assert(n("::1/128").is_single() and n("::1/128").is_v6())
+  assert_eq(x.count(), 256)
+  assert_eq(n("::/66").count(), 1 << 62)
+  assert_eq(n("::/65").count(), none)
+  assert_eq(n("0.0.0.0/0").count(), 1 << 32)
+  assert_eq(n("2001:db8::/32").mask().text(), "ffff:ffff::")
+  assert_fails(a("::").network(-1), "not -1")
+  assert_fails(a("::").network_by_mask(a("255.0.0.0")), "same version")
+}
+
+// IPv4 has an address of the network and one for everybody on it, except when
+// there are only two or one.
+fn test_hosts() {
+  assert_eq(n("192.0.2.0/24").hosts().text(), "192.0.2.1-192.0.2.254")
+  assert_eq(n("192.0.2.0/30").hosts().text(), "192.0.2.1-192.0.2.2")
+  assert_eq(n("192.0.2.0/31").hosts().text(), "192.0.2.0-192.0.2.1")
+  assert_eq(n("192.0.2.0/32").hosts().text(), "192.0.2.0-192.0.2.0")
+  assert_eq(n("2001:db8::/126").hosts().text(), "2001:db8::-2001:db8::3")
+}
+
+fn test_what_is_in_a_network() -> ! {
+  let x = n("10.0.0.0/8")
+  assert(x.contains(a("10.255.0.1")) and not x.contains(a("11.0.0.0")))
+  assert(x.contains(a("::ffff:10.0.0.1")) and not x.contains(a("::ffff:11.0.0.1")))
+  assert(not x.contains(a("::a00:1")) and not n("::/0").contains(a("10.0.0.1")))
+  assert(n("::ffff:0:0/96").contains(a("::ffff:10.0.0.1")))
+  assert(n("fe80::/10").contains(a("fe80::1%eth0")))
+
+  assert(x.covers(n("10.1.0.0/16")) and x.covers(x) and not n("10.1.0.0/16").covers(x))
+  assert(x.overlaps(n("10.1.0.0/16")) and n("10.1.0.0/16").overlaps(x))
+  assert(not x.overlaps(n("11.0.0.0/8")) and not n("0.0.0.0/0").overlaps(n("::/0")))
+}
+
+fn test_larger_and_smaller_networks() -> ! {
+  let x = n("10.0.1.0/24")
+  assert_eq(x.supernet(8).text(), "10.0.0.0/8")
+  assert_fails(x.supernet(25), "0 to 24")
+  assert_eq(shown(x.parent()), "10.0.0.0/23")
+  assert_eq(shown(x.sibling()), "10.0.0.0/24")
+  assert_eq(shown(n("2001:db8::/32").sibling()), "2001:db9::/32")
+  assert_eq(shown(n("0.0.0.0/0").parent()), "-")
+  assert_eq(shown(n("::/0").sibling()), "-")
+  assert_eq(x.together_with(n("10.0.2.0/24")).text(), "10.0.0.0/22")
+  assert_eq(x.together_with(n("10.0.0.0/8")).text(), "10.0.0.0/8")
+  assert_eq(n("2001:db8::1/128").together_with(n("2001:db8::2/128")).text(), "2001:db8::/126")
+  assert_fails(x.together_with(n("::/0")), "same version")
+
+  assert_eq(networks_text(x.split(26)), "10.0.1.0/26,10.0.1.64/26,10.0.1.128/26,10.0.1.192/26")
+  assert_eq(x.split(24), [x])
+  assert_fails(x.split(23), "24 to 32")
+  assert_fails(x.split(33), "24 to 32")
+  assert_fails(n("::/0").split(129), "0 to 128")
+  assert_fails(n("::/0").split(128), "more than 65536 networks")
+  assert_fails(x.split_into(26, 3), "more than 3 networks")
+  assert_eq(n("::/0").parts(63), none)
+  assert_eq(n("::/0").parts(62), 1 << 62)
+  assert_eq(n("2001:db8::/32").part(64, 5).text(), "2001:db8:0:5::/64")
+  assert_eq(n("2001:db8::/32").part(96, 1 << 33 | 5).text(), "2001:db8:0:2:0:5::/96")
+  assert_eq(n("2001:db8::/32").part(128, 5).text(), "2001:db8::5/128")
+  let missing = x.part(26, 4) catch NotFound { x }
+  assert_eq(missing, x)
+}
+
+fn test_zones_of_the_dns() {
+  assert_eq(n("192.0.2.0/24").reverse_zones(), ["2.0.192.in-addr.arpa"])
+  assert_eq(n("192.0.2.0/23").reverse_zones(), ["2.0.192.in-addr.arpa", "3.0.192.in-addr.arpa"])
+  assert_eq(n("10.0.0.0/8").reverse_zones(), ["10.in-addr.arpa"])
+  assert_eq(n("0.0.0.0/0").reverse_zones(), ["in-addr.arpa"])
+  assert_eq(n("192.0.2.128/25").reverse_zones().len(), 128)
+  assert_eq(n("2001:db8::/32").reverse_zones(), ["8.b.d.0.1.0.0.2.ip6.arpa"])
+  assert_eq(n("2001:db8::/31").reverse_zones().len(), 2)
+  assert_eq(n("::/0").reverse_zones(), ["ip6.arpa"])
+}
+
+fn test_order() {
+  var all = [n("::/0"), n("10.0.0.0/16"), n("9.0.0.0/8"), n("10.0.0.0/8")]
+  all.sort_with(fn(x, y) => x.is_before(y))
+  assert_eq(networks_text(all), "9.0.0.0/8,10.0.0.0/8,10.0.0.0/16,::/0")
+}
+
+// ================================================================ ranges
+
+fn test_ranges() -> ! {
+  let r = ip.range("192.0.2.10 - 192.0.2.20")
+  assert_eq(r.text(), "192.0.2.10-192.0.2.20")
+  assert(r.is_v4() and not r.is_v6())
+  assert_eq(r.count(), 11)
+  assert_eq(said(r.at(0)), "192.0.2.10")
+  assert_eq(said(r.at(10)), "192.0.2.20")
+  assert_eq(said(r.at(11)), "-")
+  assert_eq(said(r.at(-1)), "-")
+  assert_eq(said(n("255.0.0.0/8").range().at(1 << 40)), "-")
+  assert_eq(r.addresses(11).len(), 11)
+  assert_eq(r.addresses(11)[10].text(), "192.0.2.20")
+  assert_fails(r.addresses(10), "more than 10")
+  assert_fails(n("::/0").range().addresses(10), "more than 10")
+  assert_eq(n("::/0").range().count(), none)
+  assert_eq(ip.range("2001:db8::ffff:ffff:ffff:ffff-2001:db8:0:1::1").addresses(5)[1].text(), "2001:db8:0:1::")
+
+  assert(r.contains(a("192.0.2.15")) and r.contains(a("::ffff:192.0.2.15")))
+  assert(not r.contains(a("192.0.2.21")) and not r.contains(a("::")))
+  assert_fails(ip.range("192.0.2.1"), "no \"-\"")
+  assert_fails(ip.range("192.0.2.2-192.0.2.1"), "goes backwards")
+  assert_fails(ip.range("192.0.2.2-::1"), "same version")
+  assert_fails(ip.range("fe80::1%a-fe80::2%a"), "has no zone")
+  assert_fails(ip.range("192.0.2.2-"), "it's empty")
+}
+
+fn test_ranges_beside_each_other() -> ! {
+  let r = ip.range("10.0.0.10-10.0.0.20")
+  let inside = a("10.0.0.12").to(a("10.0.0.20"))
+  assert(r.covers(inside) and not inside.covers(r) and r.covers(r))
+  assert(r.overlaps(ip.range("10.0.0.20-10.0.0.30")?) and not r.overlaps(ip.range("10.0.0.21-10.0.0.30")?))
+  assert(not r.overlaps(n("::/0").range()) and not r.covers(n("::1/128").range()))
+  assert(r.is_before(inside) and not inside.is_before(r))
+  assert(a("10.0.0.10").to(a("10.0.0.11")).is_before(r))
+}
+
+fn test_ranges_as_networks() -> ! {
+  assert_eq(networks_text(ip.range("10.0.0.1-10.0.0.8").networks()), "10.0.0.1/32,10.0.0.2/31,10.0.0.4/30,10.0.0.8/32")
+  assert_eq(shown(n("10.0.0.0/9").range().network()), "10.0.0.0/9")
+  assert_eq(shown(n("::/0").range().network()), "::/0")
+  assert_eq(shown(n("0.0.0.0/0").range().network()), "0.0.0.0/0")
+  assert_eq(shown(ip.range("10.0.0.0-10.0.0.2").network()), "-")
+
+  assert_eq(networks_text(ip.range("10.0.0.1-10.0.0.8").networks_from(31)), "10.0.0.1/32,10.0.0.2/31,10.0.0.4/31,10.0.0.6/31,10.0.0.8/32")
+  assert_eq(n("10.0.0.0/8").range().networks_from(24).len(), 65536)
+  assert_eq(n("10.0.0.0/24").range().networks_from(0), [n("10.0.0.0/24")])
+  assert_fails(n("10.0.0.0/8").range().networks_from(25), "more than 65536")
+  assert_fails(n("::/0").range().networks_from(128), "more than 65536")
+  assert_fails(n("::/0").range().networks_from(129), "0 to 128")
+  assert_fails(n("10.0.0.0/8").range().networks_from(-1), "0 to 32")
+
+  let widest = ip.range("::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe")
+  assert_eq(widest.networks().len(), 254)
+}
+
+// ================================================================ sets
+
+fn test_a_set() -> ! {
+  let s = ip.set(["10.0.0.0/8", " 192.0.2.10-192.0.2.20 ", "2001:db8::1", "10.1.2.3"])
+  assert_eq(s.ranges().len(), 3)
+  assert_eq(s.count(), (1 << 24) + 12)
+  assert(s.contains(a("10.1.2.3")) and s.contains(a("::ffff:10.1.2.3")) and s.contains(a("2001:db8::1%eth0")))
+  assert(not s.contains(a("2001:db8::2")) and not s.contains(a("::ffff:11.0.0.1")))
+  assert_eq(ip.set(["10.0.0.0/8"]).text(), "10.0.0.0/8")
+  assert_eq(s.only_v6().text(), "2001:db8::1/128")
+  assert_eq(s.only_v4().union(s.only_v6()), s)
+  assert_eq(ip.set(["10.0.0.0/9", "10.128.0.0/9"]), ip.set(["10.0.0.0/8"]))
+  assert_fails(ip.set(["10.0.0.0/8", "10.0.0.7/8"]), "(number 2 of the list)")
+
+  // An address that is mapped, in a network of IPv6 that has it.
+  assert(ip.set(["::ffff:0:0/96"]).contains(a("::ffff:1.2.3.4")))
+}
+
+fn test_the_range_that_an_address_is_in() -> ! {
+  let s = ip.set(["10.0.0.0/8", "192.0.2.10-192.0.2.20", "2001:db8::/64"])
+  let found = fn(text: String) -> String {
+    match s.range_with(a(text)) {
+      some(r) -> r.text()
+      none -> "-"
+    }
+  }
+  assert_eq(found("192.0.2.15"), "192.0.2.10-192.0.2.20")
+  assert_eq(found("::ffff:192.0.2.15"), "192.0.2.10-192.0.2.20")
+  assert_eq(found("2001:db8::1"), "2001:db8::-2001:db8::ffff:ffff:ffff:ffff")
+  assert_eq(found("9.0.0.0"), "-")
+  assert_eq(found("192.0.2.21"), "-")
+  assert_eq(found("::ffff:11.0.0.0"), "-")
+}
+
+fn test_nothing_and_everything() -> ! {
+  let nothing = ip.set([])
+  let all = nothing.complement()
+  assert(nothing.is_empty() and not all.is_empty())
+  assert_eq(nothing.count(), 0)
+  assert_eq(all.count(), none)
+  assert_eq(all.text(), "0.0.0.0/0, ::/0")
+  assert_eq(all.complement(), nothing)
+  assert(all.contains(a("::")) and all.contains(a("255.255.255.255")) and not nothing.contains(a("::")))
+  assert_eq(all.without(all), nothing)
+  assert(all.overlaps(all) and not all.overlaps(nothing))
+
+  // Up to the largest Int, and one more.
+  let half = ip.set_of([a("::").to(a("::7fff:ffff:ffff:fffe"))?])
+  assert_eq(half.count(), 9223372036854775807)
+  assert_eq(half.union(ip.set(["10.0.0.1"])).count(), none)
+  assert_eq(ip.set(["::-::7fff:ffff:ffff:ffff"]).count(), none)
+  assert_eq(ip.set(["::-::7fff:ffff:ffff:fffd", "1::"]).count(), 9223372036854775807)
+  assert_eq(ip.set(["::-::7fff:ffff:ffff:fffd", "1::-1::1"]).count(), none)
+}
+
+fn test_a_free_network() -> ! {
+  let pool = ip.set(["10.0.0.0/24", "10.0.1.0/28"])
+  assert_eq(shown(pool.free_network(30)), "10.0.1.0/30")
+  assert_eq(shown(pool.free_network(26)), "10.0.0.0/26")
+  assert_eq(shown(pool.free_network(8)), "-")
+  assert_eq(shown(pool.free_network(64)), "-")
+  assert_eq(shown(pool.union(ip.set(["2001:db8::/32"])).free_network(64)), "2001:db8::/64")
+}
+
+// Against a set that is only a list of small numbers.
+fn test_random_sets() {
+  let base = a("10.0.0.0")
+  for _ in 0..300 {
+    var lists = [[false], [false]]
+    var sets = [ip.set_of([]), ip.set_of([])]
+    for k in 0..2 {
+      var has: List[Bool] = List.filled(64, false)
+      var ranges: List[ip.Range] = []
+      for _ in 0..random(8) {
+        let from = random(64)
+        let to = from + random(64 - from)
+        for i in from..to + 1 {
+          has[i] = true
+        }
+        ranges.push((base.plus(from) ?? base).to(base.plus(to) ?? base) catch e { panic(e.message) })
+      }
+      lists[k] = has
+      sets[k] = ip.set_of(ranges)
+    }
+
+    var count = 0
+    for i in 0..64 {
+      let x = base.plus(i) ?? base
+      let one = lists[0][i]
+      let two = lists[1][i]
+      count += one ? 1 : 0
+      assert_eq(sets[0].contains(x), one)
+      assert_eq(sets[0].union(sets[1]).contains(x), one or two)
+      assert_eq(sets[0].common(sets[1]).contains(x), one and two)
+      assert_eq(sets[0].without(sets[1]).contains(x), one and not two)
+      assert_eq(sets[0].complement().contains(x), not one)
+    }
+    assert_eq(sets[0].count(), count)
+  }
+}
+
+// ================================================================ tables
+
+private fn entry(text: String, value: String) -> ip.Entry[String] {
+  ip.Entry(n(text), value)
+}
+
+private fn values(all: List[ip.Entry[String]]) -> String {
+  var out: List[String] = []
+  for e in all {
+    out.push("{e.network.text()}={e.value}")
+  }
+  out.join(" ")
+}
+
+fn test_a_table() {
+  let t = ip.table([
+    entry("2001:db8::/32", "six"),
+    entry("10.1.0.0/16", "lab"),
+    entry("10.0.0.0/8", "old"),
+    entry("10.1.2.0/24", "printers"),
+    entry("10.0.0.0/8", "office"),
+    entry("2001:db8:1::/48", "six lab")
+  ])
+  assert_eq(t.len(), 5)
+  assert_eq(t.get(a("10.1.2.3")), "printers")
+  assert_eq(t.get(a("::ffff:10.1.9.9")), "lab")
+  assert_eq(t.get(a("10.9.9.9")), "office")
+  assert_eq(t.get(a("2001:db8:1::9%eth0")), "six lab")
+  assert_eq(t.get(a("11.0.0.0")), none)
+  assert_eq(t.get(a("::ffff:11.0.0.0")), none)
+  assert(t.has(a("10.0.0.0")) and not t.has(a("::")))
+  assert_eq(t.find(a("::")) ?? entry("::/0", "no"), entry("::/0", "no"))
+  assert_eq(t.find(a("10.1.0.1")) ?? entry("::/0", "no"), entry("10.1.0.0/16", "lab"))
+
+  assert_eq(values(t.all(a("10.1.2.3"))), "10.1.2.0/24=printers 10.1.0.0/16=lab 10.0.0.0/8=office")
+  assert_eq(values(t.all(a("2001:db8:1::"))), "2001:db8:1::/48=six lab 2001:db8::/32=six")
+  assert_eq(values(t.all(a("12.0.0.1"))), "")
+
+  assert_eq(t.exact(n("10.1.0.0/16")), "lab")
+  assert_eq(t.exact(n("10.1.0.0/17")), none)
+  assert_eq(t.exact(n("11.0.0.0/8")), none)
+  assert_eq(t.exact(n("2001:db8::/32")), "six")
+  assert_eq(values(t.within(n("10.1.0.0/16"))), "10.1.0.0/16=lab 10.1.2.0/24=printers")
+  assert_eq(values([t.covering(n("10.1.2.0/23")) ?? entry("::/0", "")]), "10.1.0.0/16=lab")
+  assert_eq(values([t.covering(n("0.0.0.0/0")) ?? entry("::/0", "")]), "::/0=")
+
+  let more = t.with([entry("0.0.0.0/0", "world"), entry("10.1.0.0/16", "new lab")])
+  assert_eq(more.len(), 6)
+  assert_eq(more.get(a("10.1.9.9")), "new lab")
+  assert_eq(more.get(a("9.9.9.9")), "world")
+  assert_eq(t.get(a("10.1.9.9")), "lab")
+
+  let fewer = t.except([n("10.1.2.0/24"), n("2001:db8::/32"), n("9.0.0.0/8")])
+  assert_eq(values(fewer.entries()), "10.0.0.0/8=office 10.1.0.0/16=lab 2001:db8:1::/48=six lab")
+}
+
+fn test_an_empty_table() {
+  let none_at_all: List[ip.Entry[Int]] = []
+  let t = ip.table(none_at_all)
+  assert_eq(t.len(), 0)
+  assert(not t.has(a("::1")) and not t.has(a("127.0.0.1")))
+  assert_eq(t.exact(n("::/0")), none)
+}
+
+// Against looking at every network, with all sizes.
+fn test_random_tables() {
+  for _ in 0..200 {
+    let near = random_address()
+    var entries: List[ip.Entry[Int]] = []
+    for i in 0..random(40) {
+      let base = random(4) == 0 ? random_address() : near
+      let x = base.plus(random(1 << 20) << random(base.is_v4() ? 8 : 40)) ?? base
+      entries.push(ip.Entry(x.network(random(x.size() + 1)) catch e { panic(e.message) }, i))
+    }
+    let t = ip.table(entries)
+    for _ in 0..40 {
+      let x = near.plus(random(1 << 20) << random(near.is_v4() ? 8 : 40)) ?? near
+      var best = -1
+      var bits = -1
+      for e in entries {
+        if x.is_v4() == e.network.is_v4() and e.network.contains(x) and e.network.bits() >= bits {
+          bits = e.network.bits()
+          best = e.value
+        }
+      }
+      if not x.is_mapped() {
+        assert_eq(t.get(x) ?? -1, best)
+      }
+      var last = 129
+      for e in t.all(x) {
+        assert(e.network.contains(x) and e.network.bits() < last)
+        last = e.network.bits()
+      }
+    }
+  }
+}
+
+// Thousands of networks take another way to be sorted and to be found: against
+// asking a Map for each size.
+fn test_a_large_table() -> ! {
+  for v4 in [true, false] {
+    let base = v4 ? a("10.0.0.0") : a("2001:db8::")
+    var values: Map[String, Int] = {}
+    var entries: List[ip.Entry[Int]] = []
+    for i in 0..6000 {
+      let x = base.plus(random(1 << 30) << (v4 ? 1 : 33)) ?? base
+      let its = (random(20) == 0 ? random_address() : x).network(random(v4 ? 33 : 100) % (v4 ? 33 : 129)) catch _ { x.network(9)? }
+      entries.push(ip.Entry(its, i))
+      values[its.text()] = i
+    }
+    let t = ip.table(entries)
+    assert_eq(t.len(), values.len())
+    for e in t.entries() {
+      assert_eq(t.exact(e.network), e.value)
+    }
+    for _ in 0..3000 {
+      let x = random(10) == 0 ? random_address() : base.plus(random(1 << 30) << (v4 ? 1 : 33)) ?? base
+      var best = -1
+      for bits in 0..x.size() + 1 {
+        best = values[x.network(bits).text()] ?? best
+      }
+      if not x.is_mapped() {
+        assert_eq(t.get(x) ?? -1, best)
+      }
+    }
+  }
+}
+
+// The same set, made at once and a hundred ranges at a time.
+fn test_a_large_set() -> ! {
+  var all: List[ip.Range] = []
+  var some: List[ip.Range] = []
+  var slowly = ip.set([])
+  for i in 0..5000 {
+    let x = random_address()
+    let r = x.to(x.plus(random(1 << 20)) ?? x)
+    all.push(r)
+    some.push(r)
+    if some.len() == 100 {
+      slowly = slowly.union(ip.set_of(some))
+      some = []
+    }
+  }
+  assert_eq(ip.set_of(all), slowly)
+}

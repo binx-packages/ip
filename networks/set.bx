@@ -1,0 +1,187 @@
+/*
+  set: any addresses, of both versions, kept as the fewest ranges.
+*/
+
+import addresses.{address, numbers}
+import networks.{covering, network, range}
+
+/*
+  Made by `ip.set` and `ip.set_of`; `ip.nothing()` has no address. A set never
+  changes: `union` and the others give a new one. Two are equal (`==`) when they
+  have the same addresses, however they were written.
+
+  It takes 32 bytes a range, and a question looks at as many ranges as halving
+  their number takes: 20 for a million.
+*/
+type Set {
+  // As covering.bx has them: tidy, 4 Ints each.
+  private v4: List[Int]
+  private v6: List[Int]
+
+  // ================================================================ what is in it
+
+  // An IPv4 address counts also when it's written as IPv6 (::ffff:192.0.2.1),
+  // and a zone changes nothing.
+  fn contains(self, a: address.Address) -> Bool {
+    let high = address.high_of(a)
+    let low = address.low_of(a)
+    if a.is_v4() {
+      return covering.has_one(self.v4, 0, low)
+    }
+    if high == 0 and low >> 32 == 0xFFFF and covering.has_one(self.v4, 0, low & numbers.V4_LAST) {
+      return true
+    }
+    covering.has_one(self.v6, high, low)
+  }
+
+  // The range of the set that the address is in; `none` when it isn't in it.
+  fn range_with(self, a: address.Address) -> range.Range? {
+    let high = address.high_of(a)
+    let low = address.low_of(a)
+    let v4 = a.is_v4() or (high == 0 and low >> 32 == 0xFFFF and covering.has_one(self.v4, 0, low & numbers.V4_LAST))
+    let items = v4 ? self.v4 : self.v6
+    let at = v4 ? covering.place(items, 0, low & numbers.V4_LAST) : covering.place(items, high, low)
+    if not self.contains(a) {
+      return none
+    }
+    range.of(address.of(items[at], items[at + 1], v4), address.of(items[at + 2], items[at + 3], v4))
+  }
+
+  // Whether it has every address of the range. For a network: network.range().
+  fn covers(self, r: range.Range) -> Bool {
+    let its = range.of_range(r)
+    covering.has(r.is_v4() ? self.v4 : self.v6, its[0], its[1], its[2], its[3])
+  }
+
+  // Whether both have an address in common.
+  fn overlaps(self, other: Set) -> Bool {
+    covering.meet(self.v4, other.v4) or covering.meet(self.v6, other.v6)
+  }
+
+  fn is_empty(self) -> Bool {
+    self.v4.len() == 0 and self.v6.len() == 0
+  }
+
+  // How many addresses it has; `none` when an Int can't say it.
+  fn count(self) -> Int? {
+    let v4 = covering.how_many(self.v4)
+    let v6 = covering.how_many(self.v6)
+    if v6 < 0 or v4 +% v6 < 0 {
+      return none
+    }
+    v4 + v6
+  }
+
+  // ================================================================ calculating with sets
+
+  // Every address that is in one of them, or in both.
+  fn union(self, other: Set) -> Set {
+    Set(
+      covering.joined(covering.together(self.v4, other.v4)),
+      covering.joined(covering.together(self.v6, other.v6))
+    )
+  }
+
+  // The addresses that are in both.
+  fn common(self, other: Set) -> Set {
+    Set(covering.common(self.v4, other.v4), covering.common(self.v6, other.v6))
+  }
+
+  // Its addresses that aren't in `other`.
+  fn without(self, other: Set) -> Set {
+    self.common(other.complement())
+  }
+
+  // Every address, of both versions, that isn't in it.
+  fn complement(self) -> Set {
+    Set(covering.others(self.v4, 0, numbers.V4_LAST), covering.others(self.v6, -1, -1))
+  }
+
+  fn only_v4(self) -> Set {
+    Set(self.v4, [])
+  }
+
+  fn only_v6(self) -> Set {
+    Set([], self.v6)
+  }
+
+  // ================================================================ as ranges and networks
+
+  // The fewest ranges, in order: IPv4 first.
+  fn ranges(self) -> List[range.Range] {
+    var out: List[range.Range] = []
+    for v4 in [true, false] {
+      let items = v4 ? self.v4 : self.v6
+      for i in 0..items.len() / 4 {
+        let from = address.of(items[4 * i], items[4 * i + 1], v4)
+        out.push(range.of(from, address.of(items[4 * i + 2], items[4 * i + 3], v4)))
+      }
+    }
+    out
+  }
+
+  // The fewest networks, in order: IPv4 first.
+  fn networks(self) -> List[network.Network] {
+    let v4 = network.all_of(covering.networks(self.v4, 0), true, [])
+    network.all_of(covering.networks(self.v6, 0), false, v4)
+  }
+
+  // "10.0.0.0/8, 192.0.2.1/32"
+  fn text(self) -> String {
+    var out: List[String] = []
+    for n in self.networks() {
+      out.push(n.text())
+    }
+    out.join(", ")
+  }
+
+  /*
+    A free network of `bits` bits, to hand out: the first part of the smallest
+    network that is large enough, so that the large ones stay whole. `none` when
+    there isn't one. Then take it out: pool.without(ip.set_of([n.range()])).
+    With both versions in the set, say which: pool.only_v6().
+  */
+  fn free_network(self, bits: Int) -> network.Network? {
+    var best: network.Network? = none
+    var most = -1
+    for n in self.networks() {
+      if n.bits() <= bits and n.bits() > most and bits <= (n.is_v4() ? 32 : 128) {
+        most = n.bits()
+        best = n
+      }
+    }
+    match best {
+      some(n) -> (n.first().network(bits) catch _ { n })
+      none -> none
+    }
+  }
+}
+
+// ================================================================ for the door
+
+fn of(ranges: List[range.Range]) -> Set {
+  var v4: List[Int] = []
+  var v6: List[Int] = []
+  for r in ranges {
+    for n in range.of_range(r) {
+      if r.is_v4() {
+        v4.push(n)
+      } else {
+        v6.push(n)
+      }
+    }
+  }
+  Set(covering.joined(covering.sorted(v4, false)), covering.joined(covering.sorted(v6, false)))
+}
+
+// Networks, ranges and addresses as text. Invalid says which one is wrong.
+fn read(texts: List[String]) -> Set! {
+  var all: List[range.Range] = []
+  for i in 0..texts.len() {
+    let r = range.read_any(texts[i].trim()) catch e {
+      return Invalid("{e.message} (number {i + 1} of the list)", {"number": "{i + 1}"})
+    }
+    all.push(r)
+  }
+  of(all)
+}

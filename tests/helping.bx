@@ -1,0 +1,76 @@
+/*
+  helping: what several tests use.
+*/
+
+import fs
+import ip
+import math
+
+// The lines of a file of tests/data that start with this word, cut at their tabs.
+fn cases(name: String, kind: String) -> List[List[String]]! {
+  var out: List[List[String]] = []
+  for line in fs.lines("tests/data/{name}") {
+    if line.starts_with("{kind}\t") {
+      out.push(line.split("\t"))
+    }
+  }
+  out
+}
+
+// The text of an answer that may be missing or a failure: then "-".
+fn said(a: ip.Address?) -> String {
+  match a {
+    some(x) -> x.text()
+    none -> "-"
+  }
+}
+
+fn list(text: String) -> List[String] {
+  if text == "" { [] } else { text.split(",") }
+}
+
+fn networks_text(all: List[ip.Network]) -> String {
+  var out: List[String] = []
+  for n in all {
+    out.push(n.text())
+  }
+  out.join(",")
+}
+
+fn ranges_text(all: List[ip.Range]) -> String {
+  var out: List[String] = []
+  for r in all {
+    out.push(r.text())
+  }
+  out.join(",")
+}
+
+// A number from 0 up to `n`, not included. It follows `binx test --seed`.
+fn random(n: Int) -> Int {
+  math.random_int(0, n - 1)
+}
+
+// An address where bits are often all 0 or all 1.
+fn random_address() -> ip.Address {
+  let v4 = random(2) == 0
+  var data: List[Int] = []
+  for _ in 0..v4 ? 4 : 16 {
+    data.push([0, 255, random(256), random(256), 1 << random(8)][random(5)])
+  }
+  let bytes = Bytes.from_list(data) ?? "".to_bytes()
+  ip.from_bytes(bytes) catch e { panic(e.message) }
+}
+
+// What kind of failure, and that its message says this.
+fn assert_fails[T](got: T!, says: String) {
+  match got {
+    ok(_) -> assert(false, "it didn't fail, and should say: {says}")
+    err(e) -> {
+      let invalid = match e.kind {
+        Invalid -> true
+        _ -> false
+      }
+      assert(invalid and e.message.contains(says), e.message)
+    }
+  }
+}

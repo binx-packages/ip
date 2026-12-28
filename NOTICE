@@ -1,0 +1,16 @@
+ip, a BinX package
+Copyright 2026 Israel Pereira and the BinX contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+special/table.bx was made from two registries of the Internet Assigned Numbers
+Authority (IANA), "IANA IPv4 Special-Purpose Address Registry" and "IANA IPv6
+Special-Purpose Address Registry", kept in tests/data/iana-ipv4.csv and
+tests/data/iana-ipv6.csv. IANA puts its registries in the public domain (CC0 1.0):
+https://www.iana.org/help/licensing-terms
+
+Used by the tests only, and made by the programs in tools/compare: what Go's
+net/netip, go4.org/netipx 2026-08-23 and github.com/gaissmai/bart 0.32.2 answer
+about random addresses, networks and sets (tests/data/go.txt), what Python 3.15's
+ipaddress does (tests/data/python.txt), and what Node 22's URL does
+(tests/data/hosts.txt). No code of these is in this product.

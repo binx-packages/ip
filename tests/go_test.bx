@@ -1,0 +1,143 @@
+/*
+  go_test: the same answers as Go's net/netip, go4.org/netipx and
+  gaissmai/bart about the random cases of tests/data/go.txt.
+*/
+
+import helping.{assert_fails, cases, list, networks_text, ranges_text, said}
+import ip
+
+// Go takes any zone, and this package only what can't be mistaken: the random
+// texts have some with a space, a `/` or a `%`.
+private fn has_odd_zone(text: String) -> Bool {
+  match text.find("%") {
+    some(at) -> {
+      let zone = text.slice(at + 1, text.len())
+      zone.contains("%") or zone.contains("/") or zone.contains(" ")
+    }
+    none -> false
+  }
+}
+
+fn test_addresses() -> ! {
+  for c in cases("go.txt", "address") {
+    let got: ip.Address? = ip.address(c[1]) catch _ { none }
+    if has_odd_zone(c[1]) {
+      assert_eq(said(got), "-")
+      continue
+    }
+    assert_eq("{c[1]} {said(got)}", "{c[1]} {c[2]}")
+    match got {
+      some(a) -> {
+        assert_eq(a.long_text(), c[3])
+        assert_eq(said(a.next()), c[4] == "invalid IP" ? "-" : c[4])
+        assert_eq(said(a.previous()), c[5] == "invalid IP" ? "-" : c[5])
+        assert_eq(ip.address(a.long_text()), a)
+        if a.zone() == "" {
+          assert_eq(ip.from_bytes(a.bytes()), a)
+          assert_eq(ip.from_reverse_name(a.reverse_name()), a)
+        }
+      }
+      none -> {}
+    }
+  }
+}
+
+fn test_networks() -> ! {
+  for c in cases("go.txt", "network") {
+    let got: ip.Network? = ip.network_around(c[1]) catch _ { none }
+    match got {
+      some(n) -> {
+        assert_eq("{c[1]} {n.text()}", "{c[1]} {c[2]}")
+        assert_eq(n.last().text(), c[3])
+        match ip.network(c[1]) {
+          ok(strict) -> assert_eq("{c[1]} {strict == n}", "{c[1]} {c[4]}")
+          err(e) -> assert(c[4] == "false" and e.message.contains("Write {n.text()}, or"), e.message)
+        }
+      }
+      none -> assert_eq("{c[1]} -", "{c[1]} {c[2]}")
+    }
+  }
+}
+
+fn test_endpoints() -> ! {
+  for c in cases("go.txt", "endpoint") {
+    // Go reads port 0820 as 820.
+    if c[2] != "-" and not c[1].ends_with(":{c[3]}") {
+      assert_fails(ip.endpoint(c[1]), "isn't a port")
+      continue
+    }
+    let got: ip.Endpoint? = ip.endpoint(c[1]) catch _ { none }
+    match got {
+      some(e) -> {
+        assert_eq("{c[1]} {e.address().text()}", "{c[1]} {c[2]}")
+        assert_eq("{e.port()}", c[3])
+      }
+      none -> assert_eq("{c[1]} -", "{c[1]} {c[2]}")
+    }
+  }
+}
+
+fn test_sets() -> ! {
+  for c in cases("go.txt", "set") {
+    let a = ip.set(list(c[1]))
+    let b = ip.set(list(c[2]))
+    assert_eq(ranges_text(a.ranges()), c[3])
+    assert_eq(networks_text(a.networks()), c[4])
+    assert_eq(ranges_text(a.common(b).ranges()), c[5])
+    assert_eq(ranges_text(a.without(b).ranges()), c[6])
+    assert_eq(ranges_text(a.union(b).ranges()), c[7])
+    assert_eq(ranges_text(a.union(b).complement().ranges()), c[8])
+    assert_eq("{a.overlaps(b)}", c[9])
+    assert_eq(a.union(b).complement().complement(), b.union(a))
+  }
+}
+
+fn test_what_is_in_a_set() -> ! {
+  for c in cases("go.txt", "in") {
+    let a = ip.set(list(c[1]))
+    let n = ip.network(c[2])
+    assert_eq("{a.covers(n.range())}", c[3])
+    assert_eq("{a.overlaps(ip.set_of([n.range()]))}", c[4])
+    assert_eq("{a.contains(n.first())}", c[5])
+  }
+}
+
+fn test_free_networks() -> ! {
+  for c in cases("go.txt", "free") {
+    let got = ip.set(list(c[1])).free_network(c[2].to_int() ?? 0)
+    match got {
+      some(n) -> assert_eq("{c[1]} {c[2]} {n.text()}", "{c[1]} {c[2]} {c[3]}")
+      none -> assert_eq("-", c[3])
+    }
+  }
+}
+
+fn test_tables() -> ! {
+  for c in cases("go.txt", "table") {
+    var entries: List[ip.Entry[Int]] = []
+    for text in list(c[1]) {
+      entries.push(ip.Entry(ip.network(text), entries.len()))
+    }
+    let t = ip.table(entries)
+    for asked in list(c[2]) {
+      let at = asked.find("=") ?? 0
+      let value = t.get(ip.address(asked.slice(0, at)))
+      assert_eq("{asked.slice(0, at)}={value ?? -1}", asked.replace("=-", "=-1"))
+    }
+
+    let n = ip.network(c[3])
+    match t.covering(n) {
+      some(e) -> assert_eq(e.network.text(), c[4])
+      none -> assert_eq("-", c[4])
+    }
+    var in_it: List[ip.Network] = []
+    for e in t.within(n) {
+      in_it.push(e.network)
+    }
+    assert_eq(networks_text(in_it), c[5])
+  }
+}
+
+fn test_a_zone_that_can_be_mistaken_is_refused() {
+  assert_fails(ip.address("fe80::1%a b"), "isn't a zone")
+}

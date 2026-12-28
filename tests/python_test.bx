@@ -1,0 +1,40 @@
+/*
+  python_test: the same answers as Python's ipaddress about the random networks
+  of tests/data/python.txt.
+*/
+
+import helping.{cases, list, networks_text}
+import ip
+
+fn test_networks() -> ! {
+  for c in cases("python.txt", "network") {
+    let a = ip.address(c[1])
+    let n = a.network(c[2].to_int() ?? -1)
+    assert_eq(n.text(), c[3])
+    assert_eq(n.mask().text(), c[4])
+    assert_eq(n.wildcard().text(), c[5])
+    assert_eq(n.last().text(), c[6])
+    assert_eq(n.supernet(c[8].to_int() ?? -1).text(), c[7])
+    assert_eq(a.reverse_name(), c[11])
+    assert_eq(n.hosts().first().text(), c[12])
+    assert_eq(n.hosts().last().text(), c[13])
+    assert_eq(a.network_by_mask(n.mask()), n)
+
+    let bits = c[9].to_int() ?? -1
+    assert_eq(networks_text(n.split(bits)), c[10])
+    let texts = list(c[10])
+    assert_eq(n.parts(bits), texts.len())
+    let i = texts.len() / 2
+    assert_eq(n.part(bits, i).text(), texts[i])
+  }
+}
+
+fn test_aggregating() -> ! {
+  for c in cases("python.txt", "aggregate") {
+    var all: List[ip.Network] = []
+    for text in list(c[1]) {
+      all.push(ip.network(text))
+    }
+    assert_eq(networks_text(ip.aggregate(all)), c[2])
+  }
+}

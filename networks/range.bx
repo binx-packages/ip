@@ -1,0 +1,186 @@
+/*
+  range: every address from one to another, as 192.0.2.10-192.0.2.20.
+*/
+
+import addresses.{address, numbers, writing}
+import networks.{covering, network}
+
+/*
+  Made by `ip.range`, `a.to(b)` and `network.range()`. Both ends are in it.
+*/
+type Range {
+  private from: address.Address
+  private to: address.Address
+
+  // "192.0.2.10-192.0.2.20"
+  fn text(self) -> String {
+    "{self.from.text()}-{self.to.text()}"
+  }
+
+  fn first(self) -> address.Address {
+    self.from
+  }
+
+  fn last(self) -> address.Address {
+    self.to
+  }
+
+  fn is_v4(self) -> Bool {
+    self.from.is_v4()
+  }
+
+  fn is_v6(self) -> Bool {
+    self.from.is_v6()
+  }
+
+  // ================================================================ going through it
+
+  // How many addresses it has; `none` when an Int can't say it.
+  fn count(self) -> Int? {
+    let count = covering.how_many(of_range(self))
+    if count < 0 {
+      return none
+    }
+    count
+  }
+
+  // The address number `i`, from 0; `none` after the last one.
+  fn at(self, i: Int) -> address.Address? {
+    if i < 0 {
+      return none
+    }
+    match self.from.plus(i) {
+      some(a) -> if a.compare(self.to) > 0 { none } else { a }
+      none -> none
+    }
+  }
+
+  // All of them. Invalid when there are more than `most`: go through a large
+  // range with `at`.
+  fn addresses(self, most: Int) -> List[address.Address]! {
+    let count = self.count() ?? numbers.SIGN
+    if count < 0 or count > most {
+      return Invalid("ip: {self.text()} has more than {most} addresses")
+    }
+    var out: List[address.Address] = []
+    let v4 = self.is_v4()
+    var high = address.high_of(self.from)
+    var low = address.low_of(self.from)
+    for i in 0..count {
+      out.push(address.of(high, low, v4))
+      low = low +% 1
+      high = low == 0 ? high +% 1 : high
+    }
+    out
+  }
+
+  // ================================================================ what is in it
+
+  // As a network does: an IPv4 address counts also when it's written as IPv6.
+  fn contains(self, a: address.Address) -> Bool {
+    let its = self.is_v4() ? a.unmapped() : a
+    let high = address.high_of(its)
+    let low = address.low_of(its)
+    its.is_v4() == self.is_v4() and covering.has_one(of_range(self), high, low)
+  }
+
+  fn covers(self, other: Range) -> Bool {
+    self.is_v4() == other.is_v4() and self.from.compare(other.from) <= 0 and self.to.compare(other.to) >= 0
+  }
+
+  fn overlaps(self, other: Range) -> Bool {
+    self.is_v4() == other.is_v4() and self.from.compare(other.to) <= 0 and self.to.compare(other.from) >= 0
+  }
+
+  // ================================================================ as networks
+
+  // The fewest networks that have these addresses and no other.
+  fn networks(self) -> List[network.Network] {
+    network.all_of(covering.networks(of_range(self), 0), self.is_v4(), [])
+  }
+
+  // The same, none of them larger than one of `bits` bits. Invalid when that
+  // takes more than 65,536.
+  fn networks_from(self, bits: Int) -> List[network.Network]! {
+    let v4 = self.is_v4()
+    if bits < 0 or bits > (v4 ? 32 : 128) {
+      return Invalid("ip: there are no networks of {bits} bits: 0 to {v4 ? 32 : 128}")
+    }
+    let wide = v4 ? bits + 96 : bits
+    let widest = covering.networks(of_range(self), 0)
+    var count = 0
+    for i in 0..widest.len() / 3 {
+      let more = wide - widest[3 * i + 2]
+      count += more <= 0 ? 1 : more > 40 ? 1 << 40 : 1 << more
+    }
+    if count > network.MOST {
+      return Invalid("ip: {self.text()} takes more than {network.MOST} networks of {bits} bits")
+    }
+    network.all_of(covering.networks(of_range(self), wide), v4, [])
+  }
+
+  // The network that has these addresses and no other; `none` when it takes
+  // more than one.
+  fn network(self) -> network.Network? {
+    let all = covering.networks(of_range(self), 0)
+    if all.len() == 3 {
+      return network.cut(all[0], all[1], all[2], self.is_v4())
+    }
+    none
+  }
+
+  // By the first address, then by the last.
+  fn compare(self, other: Range) -> Int {
+    let first = self.from.compare(other.from)
+    first == 0 ? self.to.compare(other.to) : first
+  }
+
+  fn is_before(self, other: Range) -> Bool {
+    self.compare(other) < 0
+  }
+}
+
+// ================================================================ for the other files
+
+// Two addresses that are known to be in order, of the same version.
+fn of(from: address.Address, to: address.Address) -> Range {
+  Range(from, to)
+}
+
+fn between(from: address.Address, to: address.Address) -> Range! {
+  address.same_version(from, to)?
+  if from.zone() != "" or to.zone() != "" {
+    return Invalid("ip: {from.text()} to {to.text()} isn't a range: a range has no zone")
+  }
+  if from.compare(to) > 0 {
+    return Invalid("ip: {from.text()} to {to.text()} isn't a range: it goes backwards")
+  }
+  Range(from, to)
+}
+
+fn of_range(r: Range) -> List[Int] {
+  [address.high_of(r.from), address.low_of(r.from), address.high_of(r.to), address.low_of(r.to)]
+}
+
+// ================================================================ from text
+
+// "192.0.2.10-192.0.2.20", with or without spaces around the "-".
+fn read(text: String) -> Range! {
+  let cut = text.find("-") ?? -1
+  if cut < 0 {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a range: it has no \"-\" between two addresses")
+  }
+  between(address.read(text.slice(0, cut).trim())?, address.read(text.slice(cut + 1, text.len()).trim())?)
+}
+
+// A range, a network, or one address.
+fn read_any(text: String) -> Range! {
+  if text.contains("/") {
+    return network.read(text)?.range()
+  }
+  if text.contains("-") {
+    return read(text)
+  }
+  let a = address.read(text)
+  between(a, a)
+}

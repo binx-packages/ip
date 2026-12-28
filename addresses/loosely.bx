@@ -1,0 +1,119 @@
+/*
+  loosely: the address that a browser, curl and most programs go to for a text
+  that isn't written as one: "127.1", "0x7f.0.0.1", "2130706433" and
+  "0177.0.0.1" are all 127.0.0.1. As the URL Standard of WHATWG reads them.
+*/
+
+import addresses.{address, writing}
+
+// A 1 for each sign of ASCII that no host has: those of a URL, and invisible ones.
+let FORBIDDEN = "11111111111111111111111111111111101101000000000100000000001010111000000000000000000000000001111010000000000000000000000000011101"
+
+/*
+  The address that the host of a URL is; `none` when it's a name, for the DNS.
+  Invalid when it's neither: numbers that make no address, or brackets around
+  something else.
+*/
+fn host(text: String) -> address.Address?! {
+  if text.starts_with("[") and text.ends_with("]") {
+    let a = address.read(text.slice(1, text.len() - 1))
+    if a.is_v4() {
+      return Invalid("ip: \"{writing.shown(text)}\" isn't a host: brackets go around IPv6")
+    }
+    return a
+  }
+  if text.contains(":") {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a host: IPv6 goes in brackets there")
+  }
+  if text == "" {
+    return Invalid("ip: a host can't be empty")
+  }
+
+  // A browser turns "%31" and "１" into "1", so nobody knows yet what it is.
+  for i in 0..text.len() {
+    let c = text.byte(i)
+    if c > 126 {
+      return Invalid("ip: \"{writing.shown(text)}\" isn't a host in ASCII yet: idna.to_ascii gives it")
+    }
+    if FORBIDDEN.byte(c) == 49 {
+      return Invalid("ip: \"{writing.shown(text)}\" isn't a host: a host has no such sign")
+    }
+  }
+
+  // A dot at the end changes nothing.
+  let bare = text.len() > 1 and text.ends_with(".") ? text.slice(0, text.len() - 1) : text
+  if not ends_in_number(bare) {
+    return none
+  }
+  let value = number(bare)
+  if value < 0 {
+    return Invalid("ip: \"{writing.shown(text)}\" isn't a host: it ends with a number and isn't an address")
+  }
+  address.of_v4(value)
+}
+
+// Whether what follows the last dot is a number, as "10" or "0x7f". No name of
+// the DNS ends like that.
+private fn ends_in_number(text: String) -> Bool {
+  var from = text.len()
+  while from > 0 and text.byte(from - 1) != 46 {
+    from -= 1
+  }
+  var digits = from < text.len()
+  for i in from..text.len() {
+    digits = digits and text.byte(i) >= 48 and text.byte(i) <= 57
+  }
+  digits or part(text, from, text.len()) >= 0
+}
+
+// Up to four numbers; the last one fills what the others leave. -1 when they
+// make no address.
+private fn number(text: String) -> Int {
+  var value = 0
+  var parts = 1
+  var from = 0
+  for i in 0..text.len() {
+    if text.byte(i) == 46 {
+      let its = part(text, from, i)
+      if its < 0 or its > 255 or parts == 4 {
+        return -1
+      }
+      value = value << 8 | its
+      parts++
+      from = i + 1
+    }
+  }
+  let last = part(text, from, text.len())
+  let left = 8 * (5 - parts)
+  last < 0 or last >> left > 0 ? -1 : value << left | last
+}
+
+// One number: decimal, octal after a 0, hexadecimal after 0x. -1 when it isn't
+// one, and 2^40 when it's far too large.
+private fn part(text: String, start: Int, end: Int) -> Int {
+  var from = start
+  var base = 10
+  if end - from >= 2 and text.byte(from) == 48 {
+    let hexadecimal = text.byte(from + 1) | 32 == 120
+    base = hexadecimal ? 16 : 8
+    from += hexadecimal ? 2 : 1
+    if from == end {
+      return 0
+    }
+  }
+  if from >= end {
+    return -1
+  }
+  var n = 0
+  for i in from..end {
+    let c = text.byte(i)
+    let small = c | 32
+    let digit = c >= 48 and c <= 57 ? c - 48 : small >= 97 and small <= 102 ? small - 87 : 99
+    if digit >= base {
+      return -1
+    }
+    n = n * base + digit
+    n = n > 1 << 40 ? 1 << 40 : n
+  }
+  n
+}

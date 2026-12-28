@@ -1,0 +1,384 @@
+/*
+  address: one address, IPv4 or IPv6.
+*/
+
+import addresses.{numbers, reading, writing}
+import networks.{network, range}
+
+/*
+  Made by `ip.address` and the functions beside it. Two are equal (`==`) when
+  they are the same address, of the same version, with the same zone.
+*/
+type Address {
+  private high: Int
+  private low: Int
+  private v4: Bool
+  private its_zone: String
+
+  // ================================================================ as text and bytes
+
+  // "192.0.2.1", "2001:db8::1", "fe80::1%eth0": the form of RFC 5952.
+  fn text(self) -> String {
+    if self.v4 {
+      return writing.v4(self.low)
+    }
+    let text = writing.v6(self.high, self.low)
+    self.its_zone == "" ? text : "{text}%{self.its_zone}"
+  }
+
+  // Every digit: "2001:0db8:0000:0000:0000:0000:0000:0001". IPv4 stays as it is.
+  fn long_text(self) -> String {
+    if self.v4 {
+      return writing.v4(self.low)
+    }
+    let text = writing.v6_long(self.high, self.low)
+    self.its_zone == "" ? text : "{text}%{self.its_zone}"
+  }
+
+  // 4 bytes or 16, as they travel in a network, without the zone.
+  fn bytes(self) -> Bytes {
+    var out: List[Byte] = []
+    if not self.v4 {
+      for i in 0..8 {
+        out.push(self.high >> (56 - 8 * i) & 255)
+      }
+      for i in 0..4 {
+        out.push(self.low >> (56 - 8 * i) & 255)
+      }
+    }
+    for i in 0..4 {
+      out.push(self.low >> (24 - 8 * i) & 255)
+    }
+    out.to_bytes()
+  }
+
+  // An IPv4 address as a number, 0 to 4294967295. `none` for IPv6, whose
+  // numbers don't fit in an Int.
+  fn number(self) -> Int? {
+    if self.v4 {
+      return self.low
+    }
+    none
+  }
+
+  // The name whose PTR record says who has the address:
+  // "1.2.0.192.in-addr.arpa".
+  fn reverse_name(self) -> String {
+    if self.v4 {
+      let n = self.low
+      return "{n & 255}.{n >> 8 & 255}.{n >> 16 & 255}.{n >> 24}.in-addr.arpa"
+    }
+    (writing.backwards(self.high, self.low, 0).to_bytes().to_string() ?? "") + "ip6.arpa"
+  }
+
+  // ================================================================ what it is
+
+  fn is_v4(self) -> Bool {
+    self.v4
+  }
+
+  fn is_v6(self) -> Bool {
+    not self.v4
+  }
+
+  // 32 for IPv4, 128 for IPv6.
+  fn size(self) -> Int {
+    self.v4 ? 32 : 128
+  }
+
+  // Whether it's an IPv4 address written as IPv6: "::ffff:192.0.2.1", as a
+  // server that listens on both sees its IPv4 visitors.
+  fn is_mapped(self) -> Bool {
+    not self.v4 and self.high == 0 and self.low >> 32 == 0xFFFF
+  }
+
+  // The network card that a link-local address is about: "eth0" of
+  // "fe80::1%eth0"; "" without one.
+  fn zone(self) -> String {
+    self.its_zone
+  }
+
+  // ================================================================ another one from it
+
+  // The IPv4 address in "::ffff:192.0.2.1"; any other one as it is.
+  fn unmapped(self) -> Address {
+    self.is_mapped() ? of_v4(self.low & numbers.V4_LAST) : self
+  }
+
+  // An IPv4 address written as IPv6; an IPv6 one as it is.
+  fn mapped(self) -> Address {
+    self.v4 ? of_v6(0, self.low | 0xFFFF << 32) : self
+  }
+
+  // Invalid for IPv4, which has no zones, and for a zone that `ip.address`
+  // wouldn't read.
+  fn with_zone(self, zone: String) -> Address! {
+    if self.v4 {
+      return Invalid("ip: {self.text()} can't have a zone: only IPv6 has them")
+    }
+    if not is_zone(zone, 0) {
+      return Invalid("ip: \"{writing.shown(zone)}\" isn't a zone, like \"eth0\"")
+    }
+    Address(self.high, self.low, false, zone)
+  }
+
+  fn without_zone(self) -> Address {
+    Address(self.high, self.low, self.v4, "")
+  }
+
+  // The one after it; `none` after the last one.
+  fn next(self) -> Address? {
+    self.plus(1)
+  }
+
+  // The one before it; `none` before the first one.
+  fn previous(self) -> Address? {
+    self.plus(-1)
+  }
+
+  // `n` further, or back when it's under 0; `none` when there's no such address.
+  fn plus(self, n: Int) -> Address? {
+    let low = self.low +% n
+    if self.v4 {
+      if low < 0 or low > numbers.V4_LAST {
+        return none
+      }
+      return Address(0, low, true, "")
+    }
+    let carry = n >= 0 and numbers.less(low, self.low) ? 1 : n < 0 and numbers.less(self.low, low) ? -1 : 0
+    let high = self.high +% carry
+    if (carry == 1 and high == 0) or (carry == -1 and high == -1) {
+      return none
+    }
+    Address(high, low, false, self.its_zone)
+  }
+
+  // How many steps to `other`, under 0 when it's before this one. `none` when it
+  // is of the other version, or too far for an Int.
+  fn steps_to(self, other: Address) -> Int? {
+    if self.v4 != other.v4 {
+      return none
+    }
+    let low = other.low -% self.low
+    let high = other.high -% self.high -% (numbers.less(other.low, self.low) ? 1 : 0)
+    if (high == 0 and low >= 0) or (high == -1 and low < 0) {
+      return low
+    }
+    none
+  }
+
+  // The bits that both have. Invalid when they aren't of the same version, as
+  // the next one.
+  fn bits_and(self, other: Address) -> Address! {
+    same_version(self, other)?
+    Address(self.high & other.high, self.low & other.low, self.v4, self.its_zone)
+  }
+
+  // The bits that one of them has.
+  fn bits_or(self, other: Address) -> Address! {
+    same_version(self, other)?
+    Address(self.high | other.high, self.low | other.low, self.v4, self.its_zone)
+  }
+
+  // Every bit turned around: 0.0.0.255 for the mask 255.255.255.0.
+  fn bits_not(self) -> Address {
+    self.v4 ? of_v4(~self.low & numbers.V4_LAST) : Address(~self.high, ~self.low, false, self.its_zone)
+  }
+
+  // ================================================================ order
+
+  // Under 0 when it's before `other`, 0 when they're the same, over 0 after it.
+  // IPv4 comes first, then the lowest, then the zones from a to z.
+  fn compare(self, other: Address) -> Int {
+    if self.v4 != other.v4 {
+      return self.v4 ? -1 : 1
+    }
+    if self.high != other.high or self.low != other.low {
+      return numbers.before(self.high, self.low, other.high, other.low) ? -1 : 1
+    }
+    self.its_zone < other.its_zone ? -1 : self.its_zone == other.its_zone ? 0 : 1
+  }
+
+  // For a list: addresses.sort_with(fn(a, b) => a.is_before(b)).
+  fn is_before(self, other: Address) -> Bool {
+    self.compare(other) < 0
+  }
+
+  // ================================================================ the networks around it
+
+  // The network of `bits` bits that it's in: 192.0.2.0/24 for 192.0.2.7 and 24.
+  // Invalid when an address of its version has fewer bits.
+  fn network(self, bits: Int) -> network.Network! {
+    network.around(self, bits)
+  }
+
+  // The same with a mask: 255.255.255.0 is 24 bits.
+  fn network_by_mask(self, mask: Address) -> network.Network! {
+    same_version(self, mask)?
+    network.around(self, mask.mask_bits()?)
+  }
+
+  // How many bits a mask covers: 24 for 255.255.255.0. Invalid when it isn't
+  // ones and then zeros.
+  fn mask_bits(self) -> Int! {
+    let bits = self.v4 ? numbers.ones(self.low << 32, 0) : numbers.ones(self.high, self.low)
+    if bits < 0 {
+      return Invalid("ip: {self.text()} isn't a mask, which is ones and then zeros, like 255.255.255.0")
+    }
+    bits
+  }
+
+  // From this one to `last`, both included. Invalid when `last` comes before it,
+  // or is of the other version.
+  fn to(self, last: Address) -> range.Range! {
+    range.between(self, last)
+  }
+}
+
+// ================================================================ for the other files
+
+fn of_v4(value: Int) -> Address {
+  Address(0, value, true, "")
+}
+
+fn of_v6(high: Int, low: Int) -> Address {
+  Address(high, low, false, "")
+}
+
+fn of(high: Int, low: Int, v4: Bool) -> Address {
+  Address(high, low, v4, "")
+}
+
+fn high_of(a: Address) -> Int {
+  a.high
+}
+
+fn low_of(a: Address) -> Int {
+  a.low
+}
+
+fn same_version(a: Address, b: Address) -> ! {
+  if a.v4 != b.v4 {
+    return Invalid("ip: {a.text()} and {b.text()} aren't of the same version")
+  }
+}
+
+/*
+  A zone, from a byte of a text to its end: 1 to 64 signs of ASCII. Not a space,
+  a `/`, a `%` or a bracket, which would give it another meaning where addresses
+  stand in a URL, a network or a log.
+*/
+fn is_zone(text: String, from: Int) -> Bool {
+  let size = text.len() - from
+  if size < 1 or size > 64 {
+    return false
+  }
+  for i in from..text.len() {
+    let c = text.byte(i)
+    if c <= 32 or c >= 127 or c == 47 or c == 37 or c == 91 or c == 93 {
+      return false
+    }
+  }
+  true
+}
+
+// ================================================================ from text
+
+// Only what the whole text says, or Invalid with what's wrong with it.
+fn read(text: String) -> Address! {
+  let v4 = reading.v4(text, 0, text.len())
+  if v4 >= 0 {
+    return Address(0, v4, true, "")
+  }
+  let halves = reading.v6(text, 0, text.len())
+  if halves.len() == 2 {
+    return Address(halves[0], halves[1], false, "")
+  }
+
+  // With a zone, or not an address.
+  let cut = text.find("%") ?? -1
+  if cut > 0 {
+    let main = reading.v6(text, 0, cut)
+    if main.len() == 2 and is_zone(text, cut + 1) {
+      return Address(main[0], main[1], false, text.slice(cut + 1, text.len()))
+    }
+  }
+  Invalid("ip: \"{writing.shown(text)}\" isn't an address: {problem(text, cut)}")
+}
+
+private fn problem(text: String, cut: Int) -> String {
+  if text == "" {
+    return "it's empty"
+  }
+  if text.len() > 200 {
+    return "it's too long"
+  }
+  if cut >= 0 {
+    let main = text.slice(0, cut)
+    if reading.v4(main, 0, cut) >= 0 {
+      return "only IPv6 has zones"
+    }
+    return reading.v6(main, 0, cut).len() == 2 ? "what follows the % isn't a zone, like \"eth0\"" : reading.problem_v6(main)
+  }
+  if text.contains("/") {
+    return "with a / it's a network"
+  }
+  if text.starts_with("[") {
+    return "brackets go around an address with a port"
+  }
+  if text.contains(":") {
+    return reading.problem_v6(text)
+  }
+  if text.contains(".") {
+    return reading.problem_v4(text)
+  }
+  "it has neither dots nor colons"
+}
+
+// 4 bytes or 16.
+fn read_bytes(data: Bytes) -> Address! {
+  if data.len() == 4 {
+    return of_v4(data.uint32_be(0))
+  }
+  if data.len() == 16 {
+    return of_v6(data.int64_be(0), data.int64_be(8))
+  }
+  Invalid("ip: an address has 4 or 16 bytes, not {data.len()}")
+}
+
+fn read_number(n: Int) -> Address! {
+  if n < 0 or n > numbers.V4_LAST {
+    return Invalid("ip: {n} isn't an IPv4 address: they go from 0 to 4294967295")
+  }
+  of_v4(n)
+}
+
+// The address of a name that the DNS has for it; capitals and a dot at the end
+// don't matter.
+fn read_reverse(name: String) -> Address! {
+  if name.len() <= 80 {
+    let small = name.lower()
+    let bare = small.ends_with(".") ? small.slice(0, small.len() - 1) : small
+    var parts = bare.split(".")
+    parts.reverse()
+    if parts.len() == 6 and bare.ends_with(".in-addr.arpa") {
+      let v4 = "{parts[2]}.{parts[3]}.{parts[4]}.{parts[5]}"
+      let value = reading.v4(v4, 0, v4.len())
+      if value >= 0 {
+        return of_v4(value)
+      }
+    }
+    if parts.len() == 34 and bare.ends_with(".ip6.arpa") {
+      var text = ""
+      for i in 2..34 {
+        text += parts[i].len() == 1 ? parts[i] : "?"
+        text += i % 4 == 1 and i < 33 ? ":" : ""
+      }
+      let halves = reading.v6(text, 0, text.len())
+      if halves.len() == 2 {
+        return of_v6(halves[0], halves[1])
+      }
+    }
+  }
+  Invalid("ip: \"{writing.shown(name)}\" isn't the reverse name of an address, like \"1.2.0.192.in-addr.arpa\"")
+}

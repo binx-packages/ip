@@ -1,0 +1,55 @@
+/*
+  montreal: who may come in, where they come from, and where a program may go.
+
+    binx run montreal.bx
+*/
+
+import ip
+
+// A visitor's address, as a server gets it, against the office's own networks.
+fn may_enter(office: ip.Set, visitor: String) -> Bool {
+  let a = ip.address(visitor) catch _ { return false }
+  office.contains(a)
+}
+
+// Whether a program may fetch from this host, which a visitor gave.
+fn may_fetch(host: String) -> String {
+  match ip.host(host) {
+    ok(found) -> match found {
+      some(a) -> a.is_public() ? "yes" : "no: {a.text()} is {a.kind()}"
+      none -> "ask the DNS first, then look at the address"
+    }
+    err(e) -> "no: {e.message}"
+  }
+}
+
+fn main() -> ! {
+  // Who may come in.
+  let office = ip.set(["203.0.113.0/24", "198.51.100.10-198.51.100.20", "2001:db8:514::/48"])
+  for visitor in ["203.0.113.7", "::ffff:198.51.100.15", "2001:db8:514::1", "192.0.2.1"] {
+    print("{visitor.pad_right(22, " ")} may enter: {may_enter(office, visitor)}")
+  }
+
+  // Where they come from: the smallest network counts.
+  let places = ip.table([
+    ip.Entry(ip.network("203.0.113.0/24"), "Quebec"),
+    ip.Entry(ip.network("203.0.113.64/26"), "Montreal"),
+    ip.Entry(ip.network("2001:db8:514::/48"), "Montreal")
+  ])
+  for visitor in ["203.0.113.7", "203.0.113.70", "192.0.2.1"] {
+    print("{visitor.pad_right(22, " ")} is in {places.get(ip.address(visitor)) ?? "another place"}")
+  }
+
+  // Where a program may go.
+  for host in ["93.184.215.14", "169.254.169.254", "0x7f.1", "[::ffff:10.0.0.1]", "cafe.example"] {
+    print("{host.pad_right(22, " ")} may fetch: {may_fetch(host)}")
+  }
+
+  // A network for each floor, and the first one that is free.
+  let building = ip.network("10.20.0.0/16")
+  let taken = ip.set(["10.20.0.0/24", "10.20.1.0/24"])
+  match ip.set_of([building.range()]).without(taken).free_network(24) {
+    some(n) -> print("the next floor gets {n.text()}: {n.hosts().text()}")
+    none -> print("the building is full")
+  }
+}
