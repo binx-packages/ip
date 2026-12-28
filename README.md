@@ -342,7 +342,7 @@ On random addresses and networks, on an Apple M1 with macOS. "Tuned" is `binx bu
 
 Go 1.25.4 has net/netip, netipx (sets) and bart 0.32.2 (tables). Rust 1.100.1 has std, iprange 0.6.7 (sets) and prefix-trie 0.10.2 (tables). All of them gave the same answers.
 
-- **Sets are where it's fastest**: three to twenty times as fast as Go to calculate with, and more than that beside Rust.
+- **Calculating with sets** is about 3 to 15 times as fast as in Go, and 4 to 15 times as in Rust. Whether an address is in one is quicker than in Go, and up to twice as slow as in Rust.
 - **Reading an address is where it's slowest**: two times Go's time, and two to four times Rust's. An address is a value of its own in memory here, and making room for it takes a third of that time.
 - **Large tables** answer faster than bart, and more slowly than prefix-trie. In small ones bart is the fastest.
 
