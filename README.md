@@ -1,6 +1,6 @@
 # ip
 
-Addresses of IPv4 and IPv6, networks, and sets and tables of them, for [BinX](https://binx-lang.org). It answers questions like "is this visitor on our list?", "which country is this address in?" and "may my program connect there?". It only calculates: it connects to nothing and asks for no permission. In PHP these are `filter_var`, `ip2long` and Symfony's `IpUtils`.
+Addresses of IPv4 and IPv6, networks, and sets and tables of them, for [BinX](https://binx-lang.org). It answers questions like "is this visitor on our list?", "which country is this address in?" and "may my program connect there?". It only calculates: it connects to nothing and asks for no permission.
 
 ```binx
 import ip
